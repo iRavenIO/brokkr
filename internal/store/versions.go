@@ -15,6 +15,8 @@ import (
 var (
 	// ErrManyVersions is why a version was not made.
 	ErrManyVersions = errors.New("store: the entry has as many versions as there can be")
+	// ErrBlocked is why a version was not made: its files are blocked.
+	ErrBlocked = errors.New("store: a version with these files is blocked")
 	// ErrState is a step that the state of the version does not allow.
 	ErrState = errors.New("store: not from this state")
 )
@@ -28,7 +30,7 @@ type Versions struct {
 
 const versionColumns = "id, entry_id, number, digest, files, bytes, label, agent_description, file_list, facts, origin, state, publisher, offered_at"
 
-const checkColumns = ", checker, checked_at, self_checked, accepted"
+const checkColumns = ", checker, checked_at, self_checked, accepted, called_back_by, called_back_at, reason"
 
 func (s *Versions) one(ctx context.Context, where string, args ...any) (domain.Version, bool, error) {
 	var v domain.Version
@@ -39,7 +41,7 @@ func (s *Versions) one(ctx context.Context, where string, args ...any) (domain.V
 	}
 	var facts, origin, accepted string
 	err = rows.Scan(&v.ID, &v.EntryID, &v.Number, &v.Digest, &v.Files, &v.Bytes, &v.Label, &v.AgentDescription, &v.List, &facts, &origin,
-		&v.State, &v.Publisher, &v.OfferedAt, &v.Checker, &v.CheckedAt, &v.SelfChecked, &accepted)
+		&v.State, &v.Publisher, &v.OfferedAt, &v.Checker, &v.CheckedAt, &v.SelfChecked, &accepted, &v.CalledBackBy, &v.CalledBackAt, &v.Reason)
 	v.Facts = json.RawMessage(facts)
 	return v, err == nil, errors.Join(err, json.Unmarshal([]byte(origin), &v.Origin), json.Unmarshal([]byte(accepted), &v.Accepted))
 }
@@ -56,7 +58,8 @@ func (s *Versions) ByDigest(ctx context.Context, entry, digest string) (domain.V
 
 // Of gives what the rules on reading need of the versions with these files, in whatever entry: the state and the publisher.
 func (s *Versions) Of(ctx context.Context, digest string) ([]domain.Version, error) {
-	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT DISTINCT state, publisher FROM brokkr_version WHERE tenant_id = ? AND digest = ?",
+	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT state, publisher, MIN(checked_at) FROM brokkr_version WHERE tenant_id = ? AND digest = ?" +
+		" GROUP BY state, publisher, checked_at IS NULL",
 		Args: []any{s.Tenant, digest}})
 	if err != nil {
 		return nil, err
@@ -64,7 +67,7 @@ func (s *Versions) Of(ctx context.Context, digest string) ([]domain.Version, err
 	var out []domain.Version
 	for rows.Next() {
 		v := domain.Version{Digest: digest}
-		if err := rows.Scan(&v.State, &v.Publisher); err != nil {
+		if err := rows.Scan(&v.State, &v.Publisher, &v.CheckedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
@@ -79,13 +82,13 @@ func (s *Versions) Full(ctx context.Context, entry string) (bool, error) {
 	return n >= domain.MaxVersions, err
 }
 
-// newer makes a version the current one when its number is above the current one, or when there is none. The version has to
-// match the condition when the write comes, in the same transaction.
+// newer makes a version the current one when its number is above the current one, or, when there is none, above
+// the last one that was called back. The version has to match the condition when the write comes, in the same transaction.
 func (s *Versions) newer(id string, now int64, condition string, args ...any) rq.Stmt {
 	const number = "(SELECT number FROM brokkr_version WHERE id = ? AND "
 	return rq.Stmt{SQL: "UPDATE brokkr_entry SET current = " + number + condition + "), revision = revision + 1, changed_at = ?" +
-		" WHERE id = (SELECT entry_id FROM brokkr_version WHERE id = ? AND " + condition + ") AND (current IS NULL OR current < " +
-		number + condition + "))",
+		" WHERE id = (SELECT entry_id FROM brokkr_version WHERE id = ? AND " + condition + ") AND COALESCE(current, called_back, 0) < " +
+		number + condition + ")",
 		Args: slices.Concat([]any{id}, args, []any{now, id}, args, []any{id}, args)}
 }
 
@@ -100,9 +103,10 @@ func (s *Versions) Add(ctx context.Context, v domain.Version, current bool) (dom
 	// The version itself does not count, so a write that is sent twice breaks the key and changes nothing, also at the bound.
 	write := []rq.Stmt{{SQL: "INSERT INTO brokkr_version (" + versionColumns + ", tenant_id)" +
 		" SELECT ?, ?, (SELECT COALESCE(MAX(number), 0) + 1 FROM brokkr_version WHERE entry_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?" +
-		" WHERE (SELECT COUNT(*) FROM brokkr_version WHERE entry_id = ? AND id <> ?) < ?",
+		" WHERE (SELECT COUNT(*) FROM brokkr_version WHERE entry_id = ? AND id <> ?) < ?" +
+		" AND NOT EXISTS (SELECT 1 FROM brokkr_version WHERE tenant_id = ? AND digest = ? AND state = 'blocked')",
 		Args: []any{v.ID, v.EntryID, v.EntryID, v.Digest, v.Files, v.Bytes, v.Label, v.AgentDescription, v.List, string(v.Facts), string(origin),
-			domain.Offered, v.Publisher, now, s.Tenant, v.EntryID, v.ID, domain.MaxVersions}}}
+			domain.Offered, v.Publisher, now, s.Tenant, v.EntryID, v.ID, domain.MaxVersions, s.Tenant, v.Digest}}}
 	if current {
 		write = append(write, s.newer(v.ID, now, "state = ?", domain.Offered))
 	}
@@ -119,6 +123,13 @@ func (s *Versions) Add(ctx context.Context, v domain.Version, current bool) (dom
 		return row, row.ID == v.ID, nil
 	case failed != nil:
 		return v, false, failed
+	}
+	_, blocked, err := s.Blocked(ctx, v.Digest)
+	switch {
+	case err != nil:
+		return v, false, err
+	case blocked:
+		return v, false, ErrBlocked
 	}
 	return v, false, ErrManyVersions
 }

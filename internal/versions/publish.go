@@ -57,6 +57,7 @@ type Service struct {
 	Entries *store.Entries
 	Store   *store.Versions
 	Bundles *store.Bundles
+	Blocks  *store.Blocks
 	Cache   cache.Client
 	Queue   queue.Publisher
 	Clock   clock.Clock
@@ -65,6 +66,8 @@ type Service struct {
 	Unchecked func() bool
 	// MayCheck refuses a caller who may not give this version to other people.
 	MayCheck func(credential.Caller, domain.Version) (self bool, err error)
+	// MayWithdraw refuses a caller who may not withdraw this version.
+	MayWithdraw func(credential.Caller, domain.Version) error
 
 	gate *gate
 }
@@ -78,6 +81,8 @@ func (s *Service) Routes(rt *authz.Router) {
 	rt.Handle("GET /brokkr/v1/entries/{name}/versions/{number}", s.get, rule)
 	rt.Handle("GET /brokkr/v1/entries/{name}/versions/{number}/changes", s.changes, rule)
 	rt.Handle("POST /brokkr/v1/entries/{name}/versions/{number}/check", s.check, rule)
+	rt.Handle("POST /brokkr/v1/entries/{name}/versions/{number}/withdraw", s.withdraw, rule)
+	rt.Handle("POST /brokkr/v1/entries/{name}/versions/{number}/block", s.block, rule)
 	rt.Handle("POST /brokkr/v1/entries/{name}/current", s.choose, rule)
 	rt.Handle("GET /brokkr/v1/bundles/{digest}", s.bundle, rule)
 	rt.Handle("GET /brokkr/v1/bundles/{digest}/files/{path...}", s.file, rule)
@@ -288,12 +293,28 @@ func (s *Service) offer(ctx context.Context, v domain.Version, files []bundle.Fi
 	if full {
 		return v, false, errs.New("too_many_versions")
 	}
+	count, blocked, err := s.Store.Blocked(ctx, v.Digest)
+	if err == nil && !blocked {
+		// The record counts from the first moment, also when the database does not know of it.
+		blocked, err = s.Blocks.Has(ctx, v.Digest)
+	}
+	switch {
+	case err != nil:
+		return v, false, err
+	case blocked:
+		return v, false, errs.New("version_blocked")
+	case count >= domain.MaxBlocked:
+		return v, false, errs.New("too_many_blocked")
+	}
 	if err := s.Bundles.Put(ctx, v.Digest, files); err != nil {
 		return v, false, err
 	}
 	v, fresh, err := s.Store.Add(ctx, v, s.Unchecked())
-	if errors.Is(err, store.ErrManyVersions) {
+	switch {
+	case errors.Is(err, store.ErrManyVersions):
 		err = errs.New("too_many_versions")
+	case errors.Is(err, store.ErrBlocked):
+		err = errs.New("version_blocked")
 	}
 	return v, fresh, err
 }

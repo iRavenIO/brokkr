@@ -158,8 +158,9 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
-          description: "`too_many_versions`: the entry has 1,000. `idempotency_conflict`: the key was used with another request."
+          description: "`too_many_versions`: the entry has 1,000. `too_many_blocked`: 10,000 bundles are blocked, and nothing new is taken until there are fewer. `idempotency_conflict`: the key was used with another request."
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "410": { $ref: "#/components/responses/Blocked" }
         "413":
           description: "`bundle_too_large`: `details.rule` says whether there are too many files or bytes."
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
@@ -233,6 +234,69 @@ paths:
         "409":
           description: >-
             `version_state`: the version is not offered. `fact_not_accepted`: `details.missing` names the facts that the request does not accept.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "default": { $ref: "#/components/responses/Error" }
+  /brokkr/v1/entries/{name}/versions/{number}/withdraw:
+    parameters:
+      - { name: name, in: path, required: true, schema: { type: string } }
+      - { name: number, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    post:
+      summary: Takes a version back that was a mistake. Nobody installs it anew, and work that names it can be repeated.
+      description: >-
+        The publisher of the version, or `brokkr.check`. Never a key. Nothing leads back: the fix is a new version. When the version
+        was the current one, the entry has none until somebody chooses one or a newer one is checked.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              additionalProperties: false
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 500, description: shown to whoever may see the version }
+      responses:
+        "200":
+          description: the version as it is now
+          content: { application/json: { schema: { $ref: "#/components/schemas/Version" } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "`version_state`: the version is withdrawn or blocked."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "default": { $ref: "#/components/responses/Error" }
+  /brokkr/v1/entries/{name}/versions/{number}/block:
+    parameters:
+      - { name: name, in: path, required: true, schema: { type: string } }
+      - { name: number, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    post:
+      summary: Blocks a bundle that does harm, for good.
+      description: >-
+        `brokkr.block`. Never a key. Every version with the same files is blocked, in every entry, and is current nowhere. The same
+        files are not taken again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              additionalProperties: false
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 500, description: shown to whoever may see the version }
+      responses:
+        "200":
+          description: the version as it is now
+          content: { application/json: { schema: { $ref: "#/components/schemas/Version" } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "`version_state`: the version is blocked."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "503":
+          description: "`block_not_done`: nothing happened, because the block could not be recorded. `block_recorded`: the block is recorded and takes effect within a minute."
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
         "default": { $ref: "#/components/responses/Error" }
   /brokkr/v1/entries/{name}/versions/{number}/changes:
@@ -311,13 +375,14 @@ paths:
     get:
       summary: The files of a bundle, as a tar.
       description: >-
-        Whoever may read a version that has these files. An answer that breaks off is cut, so compute the digest of what
+        Whoever may read a version that has these files. When one is blocked, only `brokkr.inspect` still gets them. An answer that breaks off is cut, so compute the digest of what
         arrived. The answer is a download and no page.
       responses:
         "200":
           description: the tar
           content: { application/octet-stream: {} }
         "404": { $ref: "#/components/responses/NotFound" }
+        "410": { $ref: "#/components/responses/Blocked" }
         "default": { $ref: "#/components/responses/Error" }
   /brokkr/v1/bundles/{digest}/files/{path}:
     parameters:
@@ -331,6 +396,7 @@ paths:
           description: the bytes of the file
           content: { application/octet-stream: {} }
         "404": { $ref: "#/components/responses/NotFound" }
+        "410": { $ref: "#/components/responses/Blocked" }
         "default": { $ref: "#/components/responses/Error" }
 components:
   parameters:
@@ -350,6 +416,9 @@ components:
       description: >-
         `forbidden`: the caller may not do this. `self_check`: the caller published this version, so another person has to do it.
         `sign_in_again`: for one's own version the sign-in is too old, or its time is not known.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Blocked:
+      description: "`version_blocked`: a version with these files is blocked."
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     NotFound:
       description: "`not_found`: there is no such thing, or the caller may not see it."
@@ -379,7 +448,7 @@ components:
     Version:
       type: object
       required: [id, entry, number, digest, files, bytes, label, agent_description, facts, origin, state, publisher, offered_at, checker, checked_at,
-        self_checked, accepted]
+        self_checked, accepted, called_back_by, called_back_at, reason]
       properties:
         id: { type: string }
         entry: { $ref: "#/components/schemas/Name" }
@@ -394,13 +463,16 @@ components:
           oneOf:
             - { type: object, required: [kind], additionalProperties: false, properties: { kind: { type: string, enum: [upload] } } }
             - $ref: "#/components/schemas/GitOrigin"
-        state: { type: string, enum: [offered, checked] }
+        state: { type: string, enum: [offered, checked, withdrawn, blocked] }
         publisher: { type: string }
         offered_at: { type: string, format: date-time }
         checker: { type: [string, "null"] }
         checked_at: { type: [string, "null"], format: date-time }
         self_checked: { type: boolean, description: the publisher was the checker }
         accepted: { type: array, items: { type: string }, description: the facts that the checker took by name }
+        called_back_by: { type: [string, "null"], description: "who withdrew or blocked the version; `internal` when Brokkr found the record of a block" }
+        called_back_at: { type: [string, "null"], format: date-time }
+        reason: { type: string, description: "why it was withdrawn or blocked, in the words of who did it; show it as text only" }
     Error:
       type: object
       required: [error]

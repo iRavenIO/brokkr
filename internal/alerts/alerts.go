@@ -53,12 +53,36 @@ func (w *Weakened) Tell(ctx context.Context) {
 
 func (w *Weakened) send(ctx context.Context, s *watched, what string) bool {
 	key := "brokkr.setting.weakened." + strings.ReplaceAll(strings.TrimPrefix(s.name, "brokkr."), ".", "_")
-	err := w.Queue.Publish(ctx, "odin.brokkr.alert."+what, queue.Actor{},
-		map[string]any{"key": key, "severity": "warning", "data": map[string]any{"setting": s.name}})
-	if err != nil {
-		logx.Event(ctx, "alerts.not_told", logx.ErrorKind("queue"))
+	if tell(ctx, w.Queue, what, key, "warning", map[string]any{"setting": s.name}) != nil {
 		return false
 	}
 	s.told = what
 	return true
+}
+
+func tell(ctx context.Context, q queue.Publisher, what, key, severity string, data map[string]any) error {
+	err := q.Publish(ctx, "odin.brokkr.alert."+what, queue.Actor{}, map[string]any{"key": key, "severity": severity, "data": data})
+	if err != nil {
+		logx.Event(ctx, "alerts.not_told", logx.ErrorKind("queue"))
+	}
+	return err
+}
+
+// State is an alert that stands as long as something is so. One goroutine uses it.
+type State struct {
+	Queue         queue.Publisher
+	Key, Severity string
+
+	told string
+}
+
+// Say raises the alert or clears it, once for each change. What the queue did not take is told at the next call.
+func (s *State) Say(ctx context.Context, on bool, data map[string]any) {
+	what := "cleared"
+	if on {
+		what = "raised"
+	}
+	if s.told != what && tell(ctx, s.Queue, what, s.Key, s.Severity, data) == nil {
+		s.told = what
+	}
 }

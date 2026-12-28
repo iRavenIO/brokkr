@@ -14,9 +14,18 @@ const (
 	Offered = "offered"
 	// Checked is the state of a version that a second person has checked.
 	Checked = "checked"
+	// Withdrawn is the state of a version that was a mistake. Nobody installs it anew.
+	Withdrawn = "withdrawn"
+	// Blocked is the state of a version that does harm. Nobody uses it any more.
+	Blocked = "blocked"
+	// MaxBlocked is the number of blocked digests at which nothing more is published. A block is never refused.
+	MaxBlocked = 10_000
+	// ManyBlocked is the number of blocked digests at which the owner is told.
+	ManyBlocked = 8000
 
 	maxLabel   = 64
 	maxAddress = 500
+	maxReason  = 500
 )
 
 // Version is one bundle under one entry. Its files are named by the digest and never change.
@@ -45,6 +54,15 @@ type Version struct {
 	SelfChecked bool
 	// Accepted names the facts that the checker took by name.
 	Accepted []string
+	// CalledBackBy and CalledBackAt are nil before the version is withdrawn or blocked. Reason is empty until then.
+	CalledBackBy *string
+	CalledBackAt *int64
+	Reason       string
+}
+
+// ValidReason says whether a call back says why, in a text that shows as it is written.
+func ValidReason(reason string) bool {
+	return strings.TrimSpace(reason) != "" && isText(reason, maxReason, "\n")
 }
 
 // ValidLabel says whether a label is short and shows as it is written. It can be empty.

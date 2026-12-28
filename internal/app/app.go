@@ -36,6 +36,7 @@ import (
 	root "github.com/iRavenIO/brokkr"
 	"github.com/iRavenIO/brokkr/internal/alerts"
 	"github.com/iRavenIO/brokkr/internal/entries"
+	"github.com/iRavenIO/brokkr/internal/pass"
 	"github.com/iRavenIO/brokkr/internal/states"
 	"github.com/iRavenIO/brokkr/internal/store"
 	"github.com/iRavenIO/brokkr/internal/versions"
@@ -50,6 +51,7 @@ const (
 	sign    = "sign"
 
 	checkEvery = 5 * time.Second
+	passEvery  = time.Minute
 	drainFor   = 5 * time.Second
 	finishIn   = 25 * time.Second
 )
@@ -134,8 +136,10 @@ type program struct {
 	files    fs.FS
 	settings *settings.Set
 	objects  *objects
-	// entries is set by router, in the library.
-	entries *entries.Service
+	// entries, checkers and pass are set by router, in the library.
+	entries  *entries.Service
+	checkers *alerts.Checkers
+	pass     *pass.Pass
 }
 
 // open makes the connections. The caller closes the program also when open fails.
@@ -267,6 +271,15 @@ func (p *program) bundles(ctx context.Context) (store.Objects, error) {
 	return s, nil
 }
 
+// blocks is the same store, for the records of the blocks.
+func (p *program) blocks(ctx context.Context) (store.BlockObjects, error) {
+	s, err := p.objects.now(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
 func (p *program) limits() versions.Limits {
 	return versions.Limits{Files: int(p.settings.Int("brokkr.bundle.max_files")), Bytes: p.settings.Int("brokkr.bundle.max_mib") << 20,
 		PerHour: int(p.settings.Int("brokkr.publish.per_hour"))}
@@ -294,6 +307,35 @@ func (p *program) watch(ctx context.Context) {
 	}
 }
 
+// nextPass is how long the next pass waits. Until there was a good one it comes soon, because what was blocked may be open
+// until then.
+func nextPass(good bool) time.Duration {
+	if good {
+		return passEvery
+	}
+	return checkEvery
+}
+
+// passes runs the pass at the start and every minute, until ctx ends.
+func (p *program) passes(ctx context.Context) {
+	good := false
+	for wait := time.Duration(0); ; wait = nextPass(good) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		if !p.settings.Ready() || !p.tablesReady(ctx) {
+			continue
+		}
+		if err := p.pass.Run(ctx); err == nil {
+			good = true
+		} else if ctx.Err() == nil {
+			logx.Event(ctx, "pass.failed", logx.ErrorKind("store"))
+		}
+	}
+}
+
 // router registers the routes of the service.
 func (p *program) router() *authz.Router {
 	verifier := credential.NewVerifier(credential.Config{BaseURL: p.baseURL, Tenant: p.tenant}, p.cache, clock.System{})
@@ -309,10 +351,21 @@ func (p *program) router() *authz.Router {
 		p.entries = &entries.Service{Store: rows, Versions: versionRows, Cache: p.cache, Queue: p.queue, User: verifier.Published,
 			MayCheck: checks.MayCheck}
 		p.entries.Routes(rt)
-		(&versions.Service{Entries: rows, Store: versionRows,
+		blocks := &store.Blocks{Objects: p.blocks, Sealer: p.sealer, Key: keyOf(library), Tenant: p.tenant}
+		published := &versions.Service{Entries: rows, Store: versionRows, Blocks: blocks, MayWithdraw: states.MayWithdraw,
 			Bundles: &store.Bundles{Objects: p.bundles, Sealer: p.sealer, Key: keyOf(library), Tenant: p.tenant},
 			Cache:   p.cache, Queue: p.queue, Clock: clock.System{}, Limits: p.limits, MayCheck: checks.MayCheck,
-			Unchecked: func() bool { return p.settings.Bool(installUnchecked) }}).Routes(rt)
+			Unchecked: func() bool { return p.settings.Bool(installUnchecked) }}
+		published.Routes(rt)
+		p.checkers = &alerts.Checkers{Queue: p.queue, Cache: p.cache}
+		forged := &alerts.State{Queue: p.queue, Key: "brokkr.block.forged", Severity: "critical"}
+		many := &alerts.State{Queue: p.queue, Key: "brokkr.blocked.many", Severity: "warning"}
+		p.pass = &pass.Pass{Versions: versionRows, Blocks: blocks,
+			Block: func(ctx context.Context, b store.Block) error {
+				return published.Block(ctx, b, queue.Actor{Kind: credential.Internal})
+			},
+			Forged: func(ctx context.Context, on bool) { forged.Say(ctx, on, nil) },
+			Many:   func(ctx context.Context, on bool) { many.Say(ctx, on, nil) }}
 	}
 	return rt
 }
@@ -370,7 +423,7 @@ func (p *program) serve(ctx context.Context) error {
 	internal := http.NewServeMux()
 	internal.Handle("/", metrics.Count(rt.Internal()))
 	internal.Handle("GET /metrics", metrics)
-	failed := make(chan error, 3)
+	failed := make(chan error, 4)
 	if p.service == library {
 		work.Go(func() {
 			err := p.queue.Consume(background, "EVENTS", "brokkr-library-groups", []string{entries.GroupDeleted}, p.entries.Forget)
@@ -380,7 +433,14 @@ func (p *program) serve(ctx context.Context) error {
 		})
 	}
 	if p.service == library {
+		work.Go(func() {
+			err := p.queue.Consume(background, "EVENTS", "brokkr-library-checkers", []string{alerts.RoleChanged, alerts.IdentityJoined}, p.checkers.Hear)
+			if background.Err() == nil {
+				failed <- err
+			}
+		})
 		work.Go(func() { p.watch(background) })
+		work.Go(func() { p.passes(background) })
 	}
 	var servers []*http.Server
 	defer func() {
