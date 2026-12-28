@@ -25,10 +25,12 @@ import (
 
 	"github.com/iRavenIO/odin/pkg/cache"
 	"github.com/iRavenIO/odin/pkg/clock"
+	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/odin/pkg/queue"
 	"github.com/iRavenIO/odin/pkg/rq"
 	"github.com/iRavenIO/odin/pkg/sealer"
 	"github.com/iRavenIO/odin/pkg/testkit"
+	"github.com/iRavenIO/odin/pkg/version"
 )
 
 type setup struct {
@@ -290,6 +292,30 @@ func TestServices_StartReadyAndStopOnSIGTERM(t *testing.T) {
 			testkit.AssertNoSecrets(t, []byte(r.stop()), append(s.secrets(t), token, body)...)
 		})
 	}
+}
+
+func TestReady_BesideAnOldHeimdall(t *testing.T) {
+	s := prepare(t)
+	s.migrate(t)
+	s.publish(t, s.stack.Var("DEV_OBJECT_STORE_ENDPOINT"))
+	copies, ok := s.stack.Cache().(cache.Registry)
+	require.True(t, ok)
+	now, err := copies.Time(t.Context())
+	require.NoError(t, err)
+	// The entry is of a later time, so that it still counts when the start is slow.
+	b, err := json.Marshal(version.Entry{Release: "0.6.0", Ready: true, At: now.Add(time.Hour).UnixMilli()})
+	require.NoError(t, err)
+	field := "heimdall:identity:" + ids.New("cpy")
+	require.NoError(t, copies.HSet(t.Context(), version.ServicesKey(), field, string(b)))
+	t.Cleanup(func() { require.NoError(t, copies.HDel(context.Background(), version.ServicesKey(), field)) })
+
+	r := s.start(t, library, s.tokenOf(library))
+	r.await("heimdall.too_old", "0.6.0 found, 0.7.0 needed")
+	// The two lines come in any order.
+	if !strings.Contains(r.log.String(), `"service.ready"`) {
+		r.await("service.ready")
+	}
+	require.Equal(t, 200, r.status("/readyz"))
 }
 
 func TestReady_OnlyLibraryNeedsTheObjectStore(t *testing.T) {

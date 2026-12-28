@@ -85,6 +85,13 @@ A service answers on `ODIN_HTTP_ADDR` (`:8080`), and on `ODIN_INTERNAL_ADDR` (`:
 | `object_store` | It does not answer, it refuses, or its settings in Odin are wrong. Its key needs the rights to read, write, delete and list below `<tenant>/brokkr/`. `sign` does not use it |
 | `key_refused` | The service's token may not use its key |
 
+`library` also looks at the release of Heimdall, and stays ready whatever it finds:
+
+| Log line | What it means |
+|---|---|
+| `heimdall.too_old` | A copy of Heimdall runs a release before 0.7.0. The owner can confirm nobody, so only the owner can publish and check. Reading, withdrawing and blocking work. `version` names the release that was found and the one that is needed |
+| `heimdall.release_unknown` | No copy of Heimdall is seen, or one is a development build. It is told once |
+
 Boot settings: `ODIN_NAME`, `ODIN_BASE_URL`, `ODIN_TENANT_ID`, `ODIN_BROKKR_DB_URL`, `ODIN_CACHE_URL`, `ODIN_QUEUE_URL`, `ODIN_KEYSERVICE_URL`, and either `ODIN_KEYSERVICE_ROLE` or, for development, `ODIN_KEYSERVICE_TOKEN_FILE`. Optional: `ODIN_TRUSTED_PROXIES` (1) and `ODIN_LOG_LEVEL=debug`.
 
 | Setting in Odin | Default | Who writes it |
