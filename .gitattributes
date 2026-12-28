@@ -1,3 +1,4 @@
 # The digests are over these bytes.
 bundle/testdata/** -text
+internal/kinds/testdata/** -text
 bundle/unicode_tables.go linguist-generated
