@@ -380,7 +380,7 @@ func TestCallBack_AWriteSentTwiceUndoesNothing(t *testing.T) {
 		e, _, err := entries.ByName(ctx, "one")
 		require.NoError(t, err)
 		require.Nil(t, e.Current)
-		now, err := entries.Choose(ctx, e, first.Number, []string{domain.Checked})
+		now, _, err := entries.Choose(ctx, e, first.Number, []string{domain.Checked})
 		require.NoError(t, err)
 		require.Equal(t, first.Number, *now.Current)
 	}

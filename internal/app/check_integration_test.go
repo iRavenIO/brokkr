@@ -114,7 +114,7 @@ func TestCheck_AWriteSentTwiceUndoesNothing(t *testing.T) {
 		return e
 	}
 	choose := func(number int64) {
-		now, err := entries.Choose(ctx, read(), number, []string{domain.Checked})
+		now, _, err := entries.Choose(ctx, read(), number, []string{domain.Checked})
 		require.NoError(t, err)
 		require.Equal(t, number, *now.Current)
 	}
@@ -143,9 +143,25 @@ func TestCheck_AWriteSentTwiceUndoesNothing(t *testing.T) {
 	require.Equal(t, int64(1), *read().Current)
 
 	twice := &store.Entries{DB: s.twice(t, func() { choose(3) }), Tenant: s.stack.Tenant, Clock: clock.System{}}
-	now, err := twice.Choose(ctx, read(), 2, []string{domain.Checked})
+	now, stored, err := twice.Choose(ctx, read(), 2, []string{domain.Checked})
 	require.NoError(t, err)
+	require.True(t, stored)
 	require.Equal(t, int64(3), *now.Current)
+	// The one that is current, one that somebody was faster than, and one in another state.
+	now, stored, err = entries.Choose(ctx, now, 3, []string{domain.Checked})
+	require.NoError(t, err)
+	require.False(t, stored)
+	old := now
+	choose(1)
+	now, stored, err = entries.Choose(ctx, old, 2, []string{domain.Checked})
+	require.NoError(t, err)
+	require.False(t, stored)
+	require.Equal(t, int64(1), *now.Current)
+	require.NotEqual(t, old.Revision, now.Revision)
+	same, stored, err := entries.Choose(ctx, now, 2, []string{domain.Offered})
+	require.NoError(t, err)
+	require.False(t, stored)
+	require.Equal(t, now, same)
 
 	// The last version that the entry takes, with the setting that makes it current at once.
 	_, err = s.db.Exec(ctx, rq.Stmt{SQL: "INSERT INTO brokkr_version (id, entry_id, number, digest, files, bytes, label, agent_description, file_list, facts," +

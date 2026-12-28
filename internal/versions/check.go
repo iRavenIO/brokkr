@@ -158,20 +158,20 @@ func (s *Service) choose(w http.ResponseWriter, r *http.Request) error {
 	if s.Unchecked() {
 		from = append(from, domain.Offered)
 	}
-	now, err := s.Entries.For(act).Choose(ctx, e, v.Number, from)
+	now, stored, err := s.Entries.For(act).Choose(ctx, e, v.Number, from)
 	switch {
 	case errors.Is(err, store.ErrUnconfirmed):
 		return s.Refuse(ctx, c)
 	case err != nil:
 		return err
+	case stored:
+		s.tell(ctx, current, c, e, v)
 	case now.Current != nil && *now.Current == v.Number:
+		// It was the current one already, or somebody else chose it at the same time and told of it.
 	case now.Revision != e.Revision:
 		return errs.New("version_conflict")
 	default:
 		return errs.New("version_state", map[string]any{"state": v.State})
-	}
-	if e.Current == nil || *e.Current != v.Number {
-		s.tell(ctx, current, c, e, v)
 	}
 	return httpx.JSON(w, http.StatusOK, viewOf(e, v))
 }
