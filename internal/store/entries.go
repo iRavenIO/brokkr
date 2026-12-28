@@ -34,6 +34,15 @@ type Entries struct {
 	DB     *rq.DB
 	Tenant string
 	Clock  clock.Clock
+
+	act *Act
+}
+
+// For gives the same rows for the act of an account: a change or a choice writes nothing when the account is not confirmed.
+func (s *Entries) For(a Act) *Entries {
+	own := *s
+	own.act = &a
+	return &own
 }
 
 const entryColumns = "id, name, kind, owner, titles, keywords, read, current, revision, created_by, created_at, changed_at"
@@ -152,15 +161,16 @@ func (s *Entries) Change(ctx context.Context, e domain.Entry) (domain.Entry, boo
 		return e, false, err
 	}
 	id, at := ids.New("bkc"), s.Clock.Now().UnixMilli()
+	allowed, act := s.act.allowed(s.Tenant)
 	// The change is noted in the same transaction and under the same condition. So a write that is sent twice changes nothing
 	// the second time, and the note says that the first was stored, also below a newer change.
 	done, err := s.DB.Exec(ctx,
 		rq.Stmt{SQL: "INSERT INTO brokkr_entry_change (id, entry_id, at, tenant_id) SELECT ?, id, ?, tenant_id FROM brokkr_entry" +
-			" WHERE tenant_id = ? AND id = ? AND revision = ?",
-			Args: []any{id, at, s.Tenant, e.ID, e.Revision}},
+			" WHERE tenant_id = ? AND id = ? AND revision = ? AND " + allowed,
+			Args: append([]any{id, at, s.Tenant, e.ID, e.Revision}, act...)},
 		rq.Stmt{SQL: "UPDATE brokkr_entry SET titles = ?, keywords = ?, read = ?, owner = ?, changed_at = ?, revision = revision + 1" +
-			" WHERE tenant_id = ? AND id = ? AND revision = ?",
-			Args: []any{titles, keywords, read, e.Owner, at, s.Tenant, e.ID, e.Revision}},
+			" WHERE tenant_id = ? AND id = ? AND revision = ? AND " + allowed,
+			Args: append([]any{titles, keywords, read, e.Owner, at, s.Tenant, e.ID, e.Revision}, act...)},
 		rq.Stmt{SQL: "DELETE FROM brokkr_entry_change WHERE id IN (SELECT id FROM brokkr_entry_change WHERE tenant_id = ? AND at < ? ORDER BY at LIMIT ?)",
 			Args: []any{s.Tenant, at - keepChanges.Milliseconds(), clearChanges}})
 	if err != nil {
@@ -173,6 +183,11 @@ func (s *Entries) Change(ctx context.Context, e domain.Entry) (domain.Entry, boo
 			return e, false, err
 		}
 		stored = n > 0
+	}
+	if !stored {
+		if err := isAllowed(ctx, s.DB, s.Tenant, s.act); err != nil {
+			return e, false, err
+		}
 	}
 	now, found, err := s.one(ctx, "id = ?", e.ID)
 	if err != nil {
@@ -197,15 +212,19 @@ func (s *Entries) Choose(ctx context.Context, e domain.Entry, number int64, stat
 	if err != nil {
 		return e, err
 	}
+	allowed, act := s.act.allowed(s.Tenant)
 	if _, err := s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE brokkr_entry SET current = ?, revision = revision + 1, changed_at = ? WHERE tenant_id = ? AND id = ?" +
 		" AND revision = ? AND current IS NOT ? AND EXISTS (SELECT 1 FROM brokkr_version WHERE entry_id = ? AND number = ?" +
-		" AND state IN (SELECT value FROM json_each(?)))",
-		Args: []any{number, s.Clock.Now().UnixMilli(), s.Tenant, e.ID, e.Revision, number, e.ID, number, string(in)}}); err != nil {
+		" AND state IN (SELECT value FROM json_each(?))) AND " + allowed,
+		Args: append([]any{number, s.Clock.Now().UnixMilli(), s.Tenant, e.ID, e.Revision, number, e.ID, number, string(in)}, act...)}); err != nil {
 		return e, err
 	}
 	now, found, err := s.one(ctx, "id = ?", e.ID)
 	if err == nil && !found {
 		err = errs.New("not_found")
+	}
+	if err == nil && (now.Current == nil || *now.Current != number) {
+		err = isAllowed(ctx, s.DB, s.Tenant, s.act)
 	}
 	return now, err
 }

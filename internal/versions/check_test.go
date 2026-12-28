@@ -1,6 +1,7 @@
 package versions
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -49,6 +50,7 @@ func oneVersion(t *testing.T) (*rq.DB, *int) {
 
 func TestMayCheck_StopsTheCheckAndTheChoice(t *testing.T) {
 	authz.RegisterRole("admin", "brokkr.entries.read", "brokkr.publish", "brokkr.entries.manage", "brokkr.check")
+	errs.Register("account_unconfirmed", 403, "The account is not confirmed.")
 	db, writes := oneVersion(t)
 	asked := 0
 	s := &Service{Entries: &store.Entries{DB: db, Clock: clock.System{}}, Store: &store.Versions{DB: db, Clock: clock.System{}},
@@ -57,13 +59,23 @@ func TestMayCheck_StopsTheCheckAndTheChoice(t *testing.T) {
 			require.Equal(t, "bkv_1", v.ID)
 			return false, errs.New("self_check")
 		}}
-	for body, h := range map[string]func(http.ResponseWriter, *http.Request) error{`{"accept":[]}`: s.check, `{"version":1}`: s.choose} {
-		r := httptest.NewRequestWithContext(credential.With(t.Context(), credential.Caller{Kind: credential.User, User: "me", Role: "admin"}),
-			http.MethodPost, "/", strings.NewReader(body))
-		r.SetPathValue("name", "forms")
-		r.SetPathValue("number", "1")
-		require.Equal(t, "self_check", known(t, h(httptest.NewRecorder(), r)).Code, body)
+	both := func(code string) {
+		t.Helper()
+		for body, h := range map[string]func(http.ResponseWriter, *http.Request) error{`{"accept":[]}`: s.check, `{"version":1}`: s.choose} {
+			r := httptest.NewRequestWithContext(credential.With(t.Context(), credential.Caller{Kind: credential.User, User: "me", Role: "admin"}),
+				http.MethodPost, "/", strings.NewReader(body))
+			r.SetPathValue("name", "forms")
+			r.SetPathValue("number", "1")
+			require.Equal(t, code, known(t, h(httptest.NewRecorder(), r)).Code, body)
+		}
 	}
+	both("self_check")
+	// The account is asked for too, and stops both.
+	s.MayCheck = func(credential.Caller, domain.Version) (bool, error) { return false, nil }
+	s.Account = func(context.Context, credential.Caller) (store.Act, error) {
+		return store.Act{}, errs.New("account_unconfirmed")
+	}
+	both("account_unconfirmed")
 	require.Equal(t, 2, asked)
 	require.Zero(t, *writes)
 }

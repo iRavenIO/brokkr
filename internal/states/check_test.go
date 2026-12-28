@@ -16,7 +16,7 @@ import (
 func TestMayCheck(t *testing.T) {
 	authz.RegisterRole("admin", "brokkr.entries.read", "brokkr.publish", "brokkr.entries.manage", "brokkr.check")
 	authz.RegisterRole("developer", "brokkr.entries.read", "brokkr.publish")
-	admin, developer := credential.Caller{User: "me", Role: "admin"}, credential.Caller{User: "me", Role: "developer"}
+	admin, developer := credential.Caller{User: "me", Role: "admin", AMR: []string{"pwd"}}, credential.Caller{User: "me", Role: "developer"}
 	guest := credential.Caller{User: "me", Attrs: map[string]string{publishAttribute: "true"}}
 	mine, others := domain.Version{Publisher: "me"}, domain.Version{Publisher: "other"}
 	now := clock.System{}.Now()
@@ -24,7 +24,7 @@ func TestMayCheck(t *testing.T) {
 		return func(credential.Caller) (time.Time, bool) { return now.Add(-age), true }
 	}
 	signed := func(age time.Duration) credential.Caller {
-		return credential.Caller{User: "me", Role: "admin", SignedInAt: now.Add(-age)}
+		return credential.Caller{User: "me", Role: "admin", AMR: []string{"pwd"}, SignedInAt: now.Add(-age)}
 	}
 	for name, c := range map[string]struct {
 		caller   credential.Caller
@@ -53,4 +53,30 @@ func TestMayCheck(t *testing.T) {
 	}
 	_, err := Checks{Self: func() bool { return false }}.MayCheck(admin, mine)
 	require.ErrorContains(t, err, "brokkr.check.self")
+}
+
+func TestMayApprove(t *testing.T) {
+	authz.RegisterRole("admin", "brokkr.entries.read", "brokkr.publish", "brokkr.entries.manage", "brokkr.check")
+	for _, c := range []struct {
+		methods []string
+		code    string
+	}{
+		{nil, "sign_in_stronger"}, {[]string{"otp"}, "sign_in_stronger"}, {[]string{"other"}, "sign_in_stronger"}, {[]string{"mfa"}, "sign_in_stronger"},
+		{[]string{"otp", "mfa"}, ""}, {[]string{"passkey"}, ""}, {[]string{"sso"}, ""}, {[]string{"pwd"}, ""}, {[]string{"pwd", "mfa"}, ""},
+	} {
+		caller := credential.Caller{User: "me", Role: "admin", AMR: c.methods}
+		require.Equal(t, c.code, code(MayApprove(caller)), c.methods)
+		_, err := Checks{}.MayCheck(caller, domain.Version{Publisher: "other"})
+		require.Equal(t, c.code, code(err), c.methods)
+	}
+}
+
+func TestHoldsRight(t *testing.T) {
+	authz.RegisterRole("developer", "brokkr.entries.read", "brokkr.publish")
+	authz.RegisterRole("reader", "brokkr.entries.read")
+	may := map[string]string{publishAttribute: "true"}
+	require.True(t, HoldsRight("developer", nil))
+	require.True(t, HoldsRight("", may))
+	require.False(t, HoldsRight("reader", may))
+	require.False(t, HoldsRight("", nil))
 }

@@ -35,6 +35,7 @@ import (
 
 	root "github.com/iRavenIO/brokkr"
 	"github.com/iRavenIO/brokkr/internal/alerts"
+	"github.com/iRavenIO/brokkr/internal/confirmed"
 	"github.com/iRavenIO/brokkr/internal/entries"
 	"github.com/iRavenIO/brokkr/internal/pass"
 	"github.com/iRavenIO/brokkr/internal/states"
@@ -136,10 +137,11 @@ type program struct {
 	files    fs.FS
 	settings *settings.Set
 	objects  *objects
-	// entries, checkers and pass are set by router, in the library.
+	// entries, checkers, pass and accounts are set by router, in the library.
 	entries  *entries.Service
 	checkers *alerts.Checkers
 	pass     *pass.Pass
+	accounts *confirmed.Service
 }
 
 // open makes the connections. The caller closes the program also when open fails.
@@ -348,11 +350,19 @@ func (p *program) router() *authz.Router {
 	if p.service == library {
 		rows, versionRows := &store.Entries{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}, &store.Versions{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}
 		checks := states.Checks{Self: func() bool { return p.settings.Bool(checkSelf) }, Clock: clock.System{}, SignedIn: states.SignedIn}
-		p.entries = &entries.Service{Store: rows, Versions: versionRows, Cache: p.cache, Queue: p.queue, User: verifier.Published,
+		p.accounts = &confirmed.Service{Store: &store.Confirmed{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}, Queue: p.queue, Clock: clock.System{},
+			Fresh: checks.Fresh, User: func(ctx context.Context, id string) (credential.Published, bool, error) {
+				// The router's verifier remembers a record for some seconds. Here an old one would let an ended right stand.
+				return credential.NewVerifier(credential.Config{BaseURL: p.baseURL, Tenant: p.tenant}, p.cache, clock.System{}).Published(ctx, id)
+			}}
+		p.accounts.Routes(rt)
+		p.entries = &entries.Service{Account: p.accounts.Account, Refuse: p.accounts.Refuse,
+			Store: rows, Versions: versionRows, Cache: p.cache, Queue: p.queue, User: verifier.Published,
 			MayCheck: checks.MayCheck}
 		p.entries.Routes(rt)
 		blocks := &store.Blocks{Objects: p.blocks, Sealer: p.sealer, Key: keyOf(library), Tenant: p.tenant}
 		published := &versions.Service{Entries: rows, Store: versionRows, Blocks: blocks, MayWithdraw: states.MayWithdraw,
+			Account: p.accounts.Account, Refuse: p.accounts.Refuse,
 			Bundles: &store.Bundles{Objects: p.bundles, Sealer: p.sealer, Key: keyOf(library), Tenant: p.tenant},
 			Cache:   p.cache, Queue: p.queue, Clock: clock.System{}, Limits: p.limits, MayCheck: checks.MayCheck,
 			Unchecked: func() bool { return p.settings.Bool(installUnchecked) }}
@@ -423,7 +433,7 @@ func (p *program) serve(ctx context.Context) error {
 	internal := http.NewServeMux()
 	internal.Handle("/", metrics.Count(rt.Internal()))
 	internal.Handle("GET /metrics", metrics)
-	failed := make(chan error, 4)
+	failed := make(chan error, 5)
 	if p.service == library {
 		work.Go(func() {
 			err := p.queue.Consume(background, "EVENTS", "brokkr-library-groups", []string{entries.GroupDeleted}, p.entries.Forget)
@@ -435,6 +445,12 @@ func (p *program) serve(ctx context.Context) error {
 	if p.service == library {
 		work.Go(func() {
 			err := p.queue.Consume(background, "EVENTS", "brokkr-library-checkers", []string{alerts.RoleChanged, alerts.IdentityJoined}, p.checkers.Hear)
+			if background.Err() == nil {
+				failed <- err
+			}
+		})
+		work.Go(func() {
+			err := p.queue.Consume(background, "EVENTS", "brokkr-library-accounts", confirmed.Subjects, p.accounts.Hear)
 			if background.Err() == nil {
 				failed <- err
 			}

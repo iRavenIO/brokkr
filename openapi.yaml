@@ -174,7 +174,7 @@ paths:
           description: "`rate_limited`: `details.retry_after` says in how many seconds to try again."
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
         "503":
-          description: "`publish_busy`: other bundles are being read. `store_unavailable`, `key_service_unavailable`: a store does not answer."
+          description: "`identities_unknown`: it is not known now whether somebody else can sign in to the account of the caller. `publish_busy`: other bundles are being read. `store_unavailable`, `key_service_unavailable`: a store does not answer."
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
         "default": { $ref: "#/components/responses/Error" }
   /brokkr/v1/entries/{name}/versions/{number}:
@@ -235,6 +235,7 @@ paths:
           description: >-
             `version_state`: the version is not offered. `fact_not_accepted`: `details.missing` names the facts that the request does not accept.
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "503": { $ref: "#/components/responses/IdentitiesUnknown" }
         "default": { $ref: "#/components/responses/Error" }
   /brokkr/v1/entries/{name}/versions/{number}/withdraw:
     parameters:
@@ -368,6 +369,7 @@ paths:
         "409":
           description: "`version_state`: the version is not checked. `version_conflict`: somebody else changed the entry at the same time."
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "503": { $ref: "#/components/responses/IdentitiesUnknown" }
         "default": { $ref: "#/components/responses/Error" }
   /brokkr/v1/bundles/{digest}:
     parameters:
@@ -398,6 +400,52 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "410": { $ref: "#/components/responses/Blocked" }
         "default": { $ref: "#/components/responses/Error" }
+  /brokkr/v1/confirmed:
+    get:
+      summary: The accounts that the owner confirmed, and those that were refused and wait for it, in the order of their ids.
+      description: "`brokkr.accounts.confirm`, which only the owner has. The owner needs no confirmation and is not in the list."
+      parameters:
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: some of the accounts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accounts, next_cursor]
+                properties:
+                  accounts: { type: array, items: { $ref: "#/components/schemas/Account" } }
+                  next_cursor: { type: [string, "null"] }
+        "403": { $ref: "#/components/responses/MayNotConfirm" }
+        "default": { $ref: "#/components/responses/Error" }
+  /brokkr/v1/confirmed/{user}:
+    parameters:
+      - { name: user, in: path, required: true, schema: { type: string } }
+    put:
+      summary: Says yes to an account, so that it may publish and check as its role allows.
+      description: "`brokkr.accounts.confirm`, with a sign-in of the last 5 minutes. A second yes renews the first."
+      responses:
+        "200":
+          description: the account
+          content: { application/json: { schema: { $ref: "#/components/schemas/Account" } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "403": { $ref: "#/components/responses/MayNotConfirm" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "`right_missing`: the account may neither publish nor check."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "default": { $ref: "#/components/responses/Error" }
+    delete:
+      summary: Takes the yes back.
+      description: As for the yes. An account without one is no error.
+      responses:
+        "204":
+          description: the account is not confirmed
+        "400": { $ref: "#/components/responses/Invalid" }
+        "403": { $ref: "#/components/responses/MayNotConfirm" }
+        "default": { $ref: "#/components/responses/Error" }
 components:
   parameters:
     Digest:
@@ -410,12 +458,13 @@ components:
       description: "`invalid_request`: `details.field` names the field."
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     Forbidden:
-      description: "`forbidden`: the caller may not do this. `attributes_missing`: the token of a user without a role carried no attributes, so nobody can see whether the user may publish."
+      description: "`forbidden`: the caller may not do this. `attributes_missing`: the token of a user without a role carried no attributes, so nobody can see whether the user may publish. `account_unconfirmed`: the owner did not confirm the account of a caller who publishes or shows an entry to more people."
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     MayNotCheck:
       description: >-
         `forbidden`: the caller may not do this. `self_check`: the caller published this version, so another person has to do it.
-        `sign_in_again`: for one's own version the sign-in is too old, or its time is not known.
+        `sign_in_again`: for one's own version the sign-in is too old, or its time is not known. `sign_in_stronger`: the caller
+        signed in with a mailed code alone, or nobody knows how. `account_unconfirmed`: the owner did not confirm the account.
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     Blocked:
       description: "`version_blocked`: a version with these files is blocked."
@@ -423,13 +472,38 @@ components:
     NotFound:
       description: "`not_found`: there is no such thing, or the caller may not see it."
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    IdentitiesUnknown:
+      description: "`identities_unknown`: it is not known now whether somebody else can sign in to the account of the caller. Try again."
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    MayNotConfirm:
+      description: >-
+        `forbidden`: only the owner. `sign_in_again`: the sign-in is older than 5 minutes, or its time is not known.
+        `sign_in_stronger`: the owner signed in with a mailed code alone, or nobody knows how.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     Unavailable:
-      description: "`groups_unavailable`: the list of the groups cannot be read."
+      description: "`groups_unavailable`: the list of the groups cannot be read. `identities_unknown`: it is not known now whether somebody else can sign in to the account of the caller. Try again."
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     Error:
       description: an error in the common form
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
   schemas:
+    Account:
+      type: object
+      required: [user, confirmed_by, confirmed_at, asked_at, provider_changed, note]
+      properties:
+        user: { type: string }
+        confirmed_by: { type: [string, "null"] }
+        confirmed_at: { type: [string, "null"], format: date-time }
+        asked_at: { type: [string, "null"], format: date-time, description: "when the account was first refused; it waits for the owner" }
+        provider_changed:
+          description: a sign-in provider was changed after the confirmation, so whoever changed it may be able to sign in to the account
+          type: [object, "null"]
+          required: [by, at, note]
+          properties:
+            by: { type: string, description: "empty when the deployment did it" }
+            at: { type: string, format: date-time }
+            note: { type: string }
+        note: { type: string, description: a sentence to show to the owner before the yes }
     ListedFile:
       type: object
       required: [path, sha256]

@@ -33,6 +33,9 @@ type shelf struct {
 	run    *running
 	queue  *queue.Conn
 	events chan queue.Message
+	// accounts and owner stand in for the owner who confirms.
+	accounts *store.Confirmed
+	owner    string
 }
 
 func openShelf(t *testing.T, groups ...string) *shelf {
@@ -43,6 +46,10 @@ func openShelf(t *testing.T, groups ...string) *shelf {
 	s.keepEntry(t, cache.Key("heimdall", "groups"), map[string]any{"v": 1, "groups": groups})
 	l := &shelf{setup: s, t: t, issuer: testkit.NewIssuer(t, s.cache, clock.System{}), queue: s.stack.Queue(), events: make(chan queue.Message, 200)}
 	l.issuer.Tenant = s.stack.Tenant
+	l.accounts = &store.Confirmed{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}
+	l.owner = ids.New("usr")
+	_, err := l.accounts.SetOwner(t.Context(), l.owner, 1)
+	require.NoError(t, err)
 	s.env = append(s.env, "ODIN_BASE_URL="+l.issuer.Base)
 	require.NoError(t, l.queue.Follow(t.Context(), "odin.brokkr.entry.*", func(m queue.Message) { l.events <- m }))
 	l.run = s.start(t, library, s.tokenOf(library))
@@ -54,10 +61,20 @@ type person struct {
 	id, token string
 }
 
+// person is somebody whom the owner confirmed.
 func (l *shelf) person(role string, claims map[string]any) person {
 	l.t.Helper()
+	p := l.stranger(role, claims)
+	_, err := l.accounts.Confirm(l.t.Context(), ids.New("bka"), p.id, l.owner)
+	require.NoError(l.t, err)
+	return p
+}
+
+// stranger is somebody whom nobody confirmed.
+func (l *shelf) stranger(role string, claims map[string]any) person {
+	l.t.Helper()
 	p := person{id: ids.New("usr")}
-	all := map[string]any{"sub": p.id}
+	all := map[string]any{"sub": p.id, "identities_changed_at": 0}
 	if role != "" {
 		all["role"] = role
 	}

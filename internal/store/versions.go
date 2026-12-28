@@ -26,6 +26,15 @@ type Versions struct {
 	DB     *rq.DB
 	Tenant string
 	Clock  clock.Clock
+
+	act *Act
+}
+
+// For gives the same rows for the act of an account: a write changes nothing when the account is not confirmed.
+func (s *Versions) For(a Act) *Versions {
+	own := *s
+	own.act = &a
+	return &own
 }
 
 const versionColumns = "id, entry_id, number, digest, files, bytes, label, agent_description, file_list, facts, origin, state, publisher, offered_at"
@@ -83,13 +92,15 @@ func (s *Versions) Full(ctx context.Context, entry string) (bool, error) {
 }
 
 // newer makes a version the current one when its number is above the current one, or, when there is none, above
-// the last one that was called back. The version has to match the condition when the write comes, in the same transaction.
+// the last one that was called back. The version has to match the condition when the write comes, in the same transaction,
+// and the account of the act has to be confirmed then.
 func (s *Versions) newer(id string, now int64, condition string, args ...any) rq.Stmt {
 	const number = "(SELECT number FROM brokkr_version WHERE id = ? AND "
+	allowed, act := s.act.allowed(s.Tenant)
 	return rq.Stmt{SQL: "UPDATE brokkr_entry SET current = " + number + condition + "), revision = revision + 1, changed_at = ?" +
 		" WHERE id = (SELECT entry_id FROM brokkr_version WHERE id = ? AND " + condition + ") AND COALESCE(current, called_back, 0) < " +
-		number + condition + ")",
-		Args: slices.Concat([]any{id}, args, []any{now, id}, args, []any{id}, args)}
+		number + condition + ") AND " + allowed,
+		Args: slices.Concat([]any{id}, args, []any{now, id}, args, []any{id}, args, act)}
 }
 
 // Add offers a version under the next number and gives it as it is stored. When the entry has these files already, it gives
@@ -100,13 +111,14 @@ func (s *Versions) Add(ctx context.Context, v domain.Version, current bool) (dom
 		return v, false, err
 	}
 	now := s.Clock.Now().UnixMilli()
+	allowed, act := s.act.allowed(s.Tenant)
 	// The version itself does not count, so a write that is sent twice breaks the key and changes nothing, also at the bound.
 	write := []rq.Stmt{{SQL: "INSERT INTO brokkr_version (" + versionColumns + ", tenant_id)" +
 		" SELECT ?, ?, (SELECT COALESCE(MAX(number), 0) + 1 FROM brokkr_version WHERE entry_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?" +
 		" WHERE (SELECT COUNT(*) FROM brokkr_version WHERE entry_id = ? AND id <> ?) < ?" +
-		" AND NOT EXISTS (SELECT 1 FROM brokkr_version WHERE tenant_id = ? AND digest = ? AND state = 'blocked')",
-		Args: []any{v.ID, v.EntryID, v.EntryID, v.Digest, v.Files, v.Bytes, v.Label, v.AgentDescription, v.List, string(v.Facts), string(origin),
-			domain.Offered, v.Publisher, now, s.Tenant, v.EntryID, v.ID, domain.MaxVersions, s.Tenant, v.Digest}}}
+		" AND NOT EXISTS (SELECT 1 FROM brokkr_version WHERE tenant_id = ? AND digest = ? AND state = 'blocked') AND " + allowed,
+		Args: append([]any{v.ID, v.EntryID, v.EntryID, v.Digest, v.Files, v.Bytes, v.Label, v.AgentDescription, v.List, string(v.Facts), string(origin),
+			domain.Offered, v.Publisher, now, s.Tenant, v.EntryID, v.ID, domain.MaxVersions, s.Tenant, v.Digest}, act...)}}
 	if current {
 		write = append(write, s.newer(v.ID, now, "state = ?", domain.Offered))
 	}
@@ -123,6 +135,9 @@ func (s *Versions) Add(ctx context.Context, v domain.Version, current bool) (dom
 		return row, row.ID == v.ID, nil
 	case failed != nil:
 		return v, false, failed
+	}
+	if err := isAllowed(ctx, s.DB, s.Tenant, s.act); err != nil {
+		return v, false, err
 	}
 	_, blocked, err := s.Blocked(ctx, v.Digest)
 	switch {
@@ -142,11 +157,12 @@ func (s *Versions) Check(ctx context.Context, v domain.Version, checker string, 
 	}
 	now := s.Clock.Now().UnixMilli()
 	// The step comes last, so a write that is sent twice finds no offered version and does not undo what came between.
+	allowed, act := s.act.allowed(s.Tenant)
 	if _, err := s.DB.Exec(ctx,
 		s.newer(v.ID, now, "state = ?", domain.Offered),
 		rq.Stmt{SQL: "UPDATE brokkr_version SET state = ?, checker = ?, checked_at = ?, self_checked = ?, accepted = ?" +
-			" WHERE tenant_id = ? AND id = ? AND state = ?",
-			Args: []any{domain.Checked, checker, now, self, string(words), s.Tenant, v.ID, domain.Offered}}); err != nil {
+			" WHERE tenant_id = ? AND id = ? AND state = ? AND " + allowed,
+			Args: append([]any{domain.Checked, checker, now, self, string(words), s.Tenant, v.ID, domain.Offered}, act...)}); err != nil {
 		return v, err
 	}
 	// The row itself says what happened, also when the write was sent twice.
@@ -155,6 +171,9 @@ func (s *Versions) Check(ctx context.Context, v domain.Version, checker string, 
 		return v, err
 	}
 	if !found || row.State != domain.Checked || *row.Checker != checker || *row.CheckedAt != now {
+		if err := isAllowed(ctx, s.DB, s.Tenant, s.act); err != nil {
+			return v, err
+		}
 		return v, ErrState
 	}
 	return row, nil

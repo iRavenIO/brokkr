@@ -111,7 +111,7 @@ func TestOffer_AtTheBoundOfBlocks(t *testing.T) {
 		s := &Service{Store: &store.Versions{DB: db},
 			Blocks:  &store.Blocks{Objects: func(context.Context) (store.BlockObjects, error) { return &bucket{}, nil }, Sealer: open{}},
 			Bundles: &store.Bundles{Objects: func(context.Context) (store.Objects, error) { return nil, kept }}}
-		_, _, err = s.offer(t.Context(), domain.Version{Digest: "sha256:0"}, nil)
+		_, _, err = s.offer(t.Context(), store.Act{}, domain.Version{Digest: "sha256:0"}, nil)
 		if want == "" {
 			require.ErrorIs(t, err, kept)
 			continue

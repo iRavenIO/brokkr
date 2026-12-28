@@ -66,6 +66,10 @@ type Service struct {
 	Unchecked func() bool
 	// MayCheck refuses a caller who may not give this version to other people.
 	MayCheck func(credential.Caller, domain.Version) (self bool, err error)
+	// Account gives the act of a caller whose account the owner confirmed, or refuses. Refuse is the answer when the account
+	// stopped to be confirmed before the write.
+	Account func(context.Context, credential.Caller) (store.Act, error)
+	Refuse  func(context.Context, credential.Caller) error
 	// MayWithdraw refuses a caller who may not withdraw this version.
 	MayWithdraw func(credential.Caller, domain.Version) error
 
@@ -152,6 +156,10 @@ func (s *Service) publish(w http.ResponseWriter, r *http.Request) error {
 	if err := states.MayPublish(c, e); err != nil {
 		return err
 	}
+	act, err := s.Account(ctx, c)
+	if err != nil {
+		return err
+	}
 	label, origin, err := said(r)
 	if err != nil {
 		return err
@@ -188,7 +196,10 @@ func (s *Service) publish(w http.ResponseWriter, r *http.Request) error {
 	}
 	v.ID, v.EntryID, v.Publisher, v.Label, v.Origin = ids.New("bkv"), e.ID, c.User, label, origin
 	v.List, v.Digest = string(list), digest
-	v, fresh, err := s.offer(ctx, v, files)
+	v, fresh, err := s.offer(ctx, act, v, files)
+	if errors.Is(err, store.ErrUnconfirmed) {
+		return s.Refuse(ctx, c)
+	}
 	if err != nil {
 		return err
 	}
@@ -285,7 +296,7 @@ func refused(err error) error {
 }
 
 // offer keeps the files, and then the row that names them: a row never names files that are not there.
-func (s *Service) offer(ctx context.Context, v domain.Version, files []bundle.File) (domain.Version, bool, error) {
+func (s *Service) offer(ctx context.Context, act store.Act, v domain.Version, files []bundle.File) (domain.Version, bool, error) {
 	full, err := s.Store.Full(ctx, v.EntryID)
 	if err != nil {
 		return v, false, err
@@ -309,7 +320,7 @@ func (s *Service) offer(ctx context.Context, v domain.Version, files []bundle.Fi
 	if err := s.Bundles.Put(ctx, v.Digest, files); err != nil {
 		return v, false, err
 	}
-	v, fresh, err := s.Store.Add(ctx, v, s.Unchecked())
+	v, fresh, err := s.Store.For(act).Add(ctx, v, s.Unchecked())
 	switch {
 	case errors.Is(err, store.ErrManyVersions):
 		err = errs.New("too_many_versions")

@@ -17,7 +17,7 @@ const freshSignIn = 5 * time.Minute
 func init() {
 	errs.Register("self_check", 403, "You published this version, so another person has to check it. If there is no other person, "+
 		"the owner of the installation can switch on the setting brokkr.check.self.")
-	errs.Register("sign_in_again", 403, "For your own version you need a sign-in of the last 5 minutes. Sign in again.")
+	errs.Register("sign_in_again", 403, "This needs a sign-in of the last 5 minutes. Sign in again.")
 }
 
 // Checks holds the rule on who may give a version to other people: by checking it, by making it current, or by showing its
@@ -32,20 +32,29 @@ type Checks struct {
 
 // MayCheck refuses a caller who may not, and says whether the version is the caller's own.
 func (k Checks) MayCheck(c credential.Caller, v domain.Version) (self bool, err error) {
-	switch {
-	case !authz.RoleHolds(c.Role, "brokkr.check"):
+	if !authz.RoleHolds(c.Role, "brokkr.check") {
 		return false, errs.New("forbidden")
+	}
+	if err := MayApprove(c); err != nil {
+		return false, err
+	}
+	switch {
 	case c.User != v.Publisher:
 		return false, nil
 	case !k.Self():
 		return true, errs.New("self_check")
 	}
+	return true, k.Fresh(c)
+}
+
+// Fresh refuses a caller whose sign-in is older than 5 minutes, or not known.
+func (k Checks) Fresh(c credential.Caller) error {
 	at, known := k.SignedIn(c)
 	// A time ahead of the clock is no proof of a fresh sign-in.
 	if age := k.Clock.Now().Sub(at); !known || age < -time.Minute || age > freshSignIn {
-		return true, errs.New("sign_in_again")
+		return errs.New("sign_in_again")
 	}
-	return true, nil
+	return nil
 }
 
 // SignedIn gives the time of the sign-in that the caller's token carries. A Heimdall that does not write it, and a token of
