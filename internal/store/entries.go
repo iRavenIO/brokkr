@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/iRavenIO/odin/pkg/clock"
@@ -153,6 +154,28 @@ func (s *Entries) Add(ctx context.Context, e domain.Entry) (domain.Entry, error)
 	return e, ErrNameTooClose
 }
 
+// write sets columns of the entry that meets a condition, and says whether it did. The change is noted in the same transaction
+// and under the same condition. So a write that is sent twice changes nothing the second time, and the note says that the first
+// was stored, also below a newer change. The condition holds the revision that was read.
+func (s *Entries) write(ctx context.Context, at int64, set string, values []any, condition string, args ...any) (bool, error) {
+	id := ids.New("bkc")
+	allowed, act := s.act.allowed(s.Tenant)
+	where := " WHERE tenant_id = ? AND " + condition + " AND " + allowed
+	args = slices.Concat([]any{s.Tenant}, args, act)
+	done, err := s.DB.Exec(ctx,
+		rq.Stmt{SQL: "INSERT INTO brokkr_entry_change (id, entry_id, at, tenant_id) SELECT ?, id, ?, tenant_id FROM brokkr_entry" + where,
+			Args: append([]any{id, at}, args...)},
+		rq.Stmt{SQL: "UPDATE brokkr_entry SET " + set + ", changed_at = ?, revision = revision + 1" + where, Args: slices.Concat(values, []any{at}, args)},
+		rq.Stmt{SQL: "DELETE FROM brokkr_entry_change WHERE id IN (SELECT id FROM brokkr_entry_change WHERE tenant_id = ? AND at < ? ORDER BY at LIMIT ?)",
+			Args: []any{s.Tenant, at - keepChanges.Milliseconds(), clearChanges}})
+	if err != nil || done[1].RowsAffected > 0 {
+		return err == nil, err
+	}
+	var n int64
+	err = s.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT COUNT(*) FROM brokkr_entry_change WHERE id = ?", Args: []any{id}}, &n)
+	return n > 0, err
+}
+
 // Change writes what can change of an entry, if nobody changed it since it was read. It gives the entry as it is stored now,
 // which may be the work of somebody who came later, and false when somebody was faster and nothing was written.
 func (s *Entries) Change(ctx context.Context, e domain.Entry) (domain.Entry, bool, error) {
@@ -160,29 +183,11 @@ func (s *Entries) Change(ctx context.Context, e domain.Entry) (domain.Entry, boo
 	if err != nil {
 		return e, false, err
 	}
-	id, at := ids.New("bkc"), s.Clock.Now().UnixMilli()
-	allowed, act := s.act.allowed(s.Tenant)
-	// The change is noted in the same transaction and under the same condition. So a write that is sent twice changes nothing
-	// the second time, and the note says that the first was stored, also below a newer change.
-	done, err := s.DB.Exec(ctx,
-		rq.Stmt{SQL: "INSERT INTO brokkr_entry_change (id, entry_id, at, tenant_id) SELECT ?, id, ?, tenant_id FROM brokkr_entry" +
-			" WHERE tenant_id = ? AND id = ? AND revision = ? AND " + allowed,
-			Args: append([]any{id, at, s.Tenant, e.ID, e.Revision}, act...)},
-		rq.Stmt{SQL: "UPDATE brokkr_entry SET titles = ?, keywords = ?, read = ?, owner = ?, changed_at = ?, revision = revision + 1" +
-			" WHERE tenant_id = ? AND id = ? AND revision = ? AND " + allowed,
-			Args: append([]any{titles, keywords, read, e.Owner, at, s.Tenant, e.ID, e.Revision}, act...)},
-		rq.Stmt{SQL: "DELETE FROM brokkr_entry_change WHERE id IN (SELECT id FROM brokkr_entry_change WHERE tenant_id = ? AND at < ? ORDER BY at LIMIT ?)",
-			Args: []any{s.Tenant, at - keepChanges.Milliseconds(), clearChanges}})
+	at := s.Clock.Now().UnixMilli()
+	stored, err := s.write(ctx, at, "titles = ?, keywords = ?, read = ?, owner = ?", []any{titles, keywords, read, e.Owner},
+		"id = ? AND revision = ?", e.ID, e.Revision)
 	if err != nil {
 		return e, false, err
-	}
-	stored := done[1].RowsAffected > 0
-	if !stored {
-		var n int64
-		if err := s.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT COUNT(*) FROM brokkr_entry_change WHERE id = ?", Args: []any{id}}, &n); err != nil {
-			return e, false, err
-		}
-		stored = n > 0
 	}
 	if !stored {
 		if err := isAllowed(ctx, s.DB, s.Tenant, s.act); err != nil {
@@ -206,25 +211,25 @@ func (s *Entries) Current(ctx context.Context, id string) (*int64, error) {
 }
 
 // Choose makes a version the current one if it is in one of the states when the write comes and nobody changed the entry since
-// it was read. It gives the entry as it is stored.
-func (s *Entries) Choose(ctx context.Context, e domain.Entry, number int64, states []string) (domain.Entry, error) {
+// it was read. It gives the entry as it is stored now, which may be the work of somebody who came later, and says whether this
+// choice was stored. The choice of the version that is current already stores nothing.
+func (s *Entries) Choose(ctx context.Context, e domain.Entry, number int64, states []string) (domain.Entry, bool, error) {
 	in, err := json.Marshal(states)
 	if err != nil {
-		return e, err
+		return e, false, err
 	}
-	allowed, act := s.act.allowed(s.Tenant)
-	if _, err := s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE brokkr_entry SET current = ?, revision = revision + 1, changed_at = ? WHERE tenant_id = ? AND id = ?" +
-		" AND revision = ? AND current IS NOT ? AND EXISTS (SELECT 1 FROM brokkr_version WHERE entry_id = ? AND number = ?" +
-		" AND state IN (SELECT value FROM json_each(?))) AND " + allowed,
-		Args: append([]any{number, s.Clock.Now().UnixMilli(), s.Tenant, e.ID, e.Revision, number, e.ID, number, string(in)}, act...)}); err != nil {
-		return e, err
+	stored, err := s.write(ctx, s.Clock.Now().UnixMilli(), "current = ?", []any{number}, "id = ? AND revision = ? AND current IS NOT ?"+
+		" AND EXISTS (SELECT 1 FROM brokkr_version WHERE entry_id = ? AND number = ? AND state IN (SELECT value FROM json_each(?)))",
+		e.ID, e.Revision, number, e.ID, number, string(in))
+	if err != nil {
+		return e, false, err
 	}
 	now, found, err := s.one(ctx, "id = ?", e.ID)
 	if err == nil && !found {
 		err = errs.New("not_found")
 	}
-	if err == nil && (now.Current == nil || *now.Current != number) {
+	if err == nil && !stored && (now.Current == nil || *now.Current != number) {
 		err = isAllowed(ctx, s.DB, s.Tenant, s.act)
 	}
-	return now, err
+	return now, stored, err
 }

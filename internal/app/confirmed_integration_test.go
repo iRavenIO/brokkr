@@ -298,7 +298,7 @@ func TestConfirmed_ReadInTheWrite(t *testing.T) {
 	require.NoError(t, err)
 	_, err = b.versions.For(act).Check(ctx, v, "usr_b", false, nil)
 	require.ErrorIs(t, err, store.ErrUnconfirmed)
-	_, err = entries.For(act).Choose(ctx, entry(), 1, []string{domain.Offered})
+	_, _, err = entries.For(act).Choose(ctx, entry(), 1, []string{domain.Offered})
 	require.ErrorIs(t, err, store.ErrUnconfirmed)
 	_, _, err = entries.For(act).Change(ctx, entry())
 	require.ErrorIs(t, err, store.ErrUnconfirmed)
@@ -338,7 +338,7 @@ func TestConfirmed_ReadInTheWrite(t *testing.T) {
 	offered.ID, offered.Digest = "bkv_2", digestOf("b")
 	v, fresh, err := (&store.Versions{DB: b.twice(t, func() {
 		require.Equal(t, int64(2), *entry().Current)
-		_, err := entries.Choose(ctx, entry(), 1, []string{domain.Checked})
+		_, _, err := entries.Choose(ctx, entry(), 1, []string{domain.Checked})
 		require.NoError(t, err)
 		ends()
 	}), Tenant: b.stack.Tenant, Clock: clock.System{}}).For(act).Add(ctx, offered, true)
