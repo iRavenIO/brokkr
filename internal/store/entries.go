@@ -1,0 +1,164 @@
+// Package store holds every SQL statement of Brokkr.
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+
+	"github.com/iRavenIO/odin/pkg/clock"
+	"github.com/iRavenIO/odin/pkg/errs"
+	"github.com/iRavenIO/odin/pkg/rq"
+
+	"github.com/iRavenIO/brokkr/internal/domain"
+)
+
+// Why an entry was not made.
+var (
+	ErrNameTaken    = errors.New("store: an entry has this name")
+	ErrNameTooClose = errors.New("store: an entry has this name but for hyphens")
+	ErrFull         = errors.New("store: there are as many entries as there can be")
+)
+
+// Entries are the rows of brokkr_entry.
+type Entries struct {
+	DB     *rq.DB
+	Tenant string
+	Clock  clock.Clock
+}
+
+const entryColumns = "id, name, kind, owner, titles, keywords, read, current, revision, created_by, created_at, changed_at"
+
+func scanEntry(rows *rq.Rows) (domain.Entry, error) {
+	var e domain.Entry
+	var titles, keywords, read string
+	err := rows.Scan(&e.ID, &e.Name, &e.Kind, &e.Owner, &titles, &keywords, &read, &e.Current, &e.Revision, &e.CreatedBy, &e.CreatedAt, &e.ChangedAt)
+	return e, errors.Join(err, json.Unmarshal([]byte(titles), &e.Titles), json.Unmarshal([]byte(keywords), &e.Keywords),
+		json.Unmarshal([]byte(read), &e.Read))
+}
+
+func (s *Entries) query(ctx context.Context, where string, args ...any) ([]domain.Entry, error) {
+	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT " + entryColumns + " FROM brokkr_entry WHERE tenant_id = ? AND " + where,
+		Args: append([]any{s.Tenant}, args...)})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.Entry, 0, rows.Len())
+	for rows.Next() {
+		e, err := scanEntry(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+func (s *Entries) one(ctx context.Context, where string, args ...any) (domain.Entry, bool, error) {
+	found, err := s.query(ctx, where, args...)
+	if err != nil || len(found) == 0 {
+		return domain.Entry{}, false, err
+	}
+	return found[0], true, nil
+}
+
+// ByName gives the entry with a name, or false.
+func (s *Entries) ByName(ctx context.Context, name string) (domain.Entry, bool, error) {
+	return s.one(ctx, "name = ?", name)
+}
+
+// List gives entries after a name, in the order of the names: those of one owner, or all without an owner.
+func (s *Entries) List(ctx context.Context, owner, after string, limit int) ([]domain.Entry, error) {
+	return s.query(ctx, "name > ? AND (? = '' OR owner = ?) ORDER BY name LIMIT ?", after, owner, owner, limit)
+}
+
+// Names gives every name: those of one owner, or all without an owner.
+func (s *Entries) Names(ctx context.Context, owner string) ([]string, error) {
+	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT name FROM brokkr_entry WHERE tenant_id = ? AND (? = '' OR owner = ?) ORDER BY name",
+		Args: []any{s.Tenant, owner, owner}})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, rows.Len())
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out = append(out, name)
+	}
+	return out, nil
+}
+
+// OfGroup gives some of the entries that the people of a group may see, or none when there are none.
+func (s *Entries) OfGroup(ctx context.Context, group string, limit int) ([]domain.Entry, error) {
+	return s.query(ctx, "json_type(read) = 'array' AND EXISTS (SELECT 1 FROM json_each(brokkr_entry.read) WHERE value = ?) ORDER BY name LIMIT ?",
+		group, limit)
+}
+
+// texts are the columns that hold JSON.
+func texts(e domain.Entry) (titles, keywords, read string, err error) {
+	t, err1 := json.Marshal(e.Titles)
+	k, err2 := json.Marshal(append([]string{}, e.Keywords...))
+	r, err3 := json.Marshal(e.Read)
+	return string(t), string(k), string(r), errors.Join(err1, err2, err3)
+}
+
+// Add makes an entry and gives it as it is stored. A second try with the same id finds the first.
+func (s *Entries) Add(ctx context.Context, e domain.Entry) (domain.Entry, error) {
+	titles, keywords, read, err := texts(e)
+	if err != nil {
+		return e, err
+	}
+	now := s.Clock.Now().UnixMilli()
+	_, failed := s.DB.Exec(ctx, rq.Stmt{SQL: "INSERT INTO brokkr_entry (id, name, name_key, kind, owner, titles, keywords, read, tenant_id, created_by," +
+		" created_at, changed_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM brokkr_entry WHERE tenant_id = ?) < ?",
+		Args: []any{e.ID, e.Name, domain.NameKey(e.Name), e.Kind, e.Owner, titles, keywords, read, s.Tenant, e.CreatedBy, now, now,
+			s.Tenant, domain.MaxEntries}})
+	if failed != nil && !rq.IsConstraint(failed) {
+		return e, failed
+	}
+	// The row itself says what happened, also when the answer to the write was lost.
+	same, found, err := s.one(ctx, "name_key = ?", domain.NameKey(e.Name))
+	switch {
+	case err != nil:
+		return e, err
+	case !found && failed != nil:
+		return e, failed
+	case !found:
+		return e, ErrFull
+	case same.ID == e.ID:
+		return same, nil
+	case same.Name == e.Name:
+		return e, ErrNameTaken
+	}
+	return e, ErrNameTooClose
+}
+
+// Change writes what can change of an entry, if nobody changed it since it was read. It gives the entry as it is stored,
+// and false when somebody was faster.
+func (s *Entries) Change(ctx context.Context, e domain.Entry) (domain.Entry, bool, error) {
+	titles, keywords, read, err := texts(e)
+	if err != nil {
+		return e, false, err
+	}
+	done, err := s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE brokkr_entry SET titles = ?, keywords = ?, read = ?, owner = ?, changed_at = ?, revision = revision + 1" +
+		" WHERE tenant_id = ? AND id = ? AND revision = ?",
+		Args: []any{titles, keywords, read, e.Owner, s.Clock.Now().UnixMilli(), s.Tenant, e.ID, e.Revision}})
+	if err != nil {
+		return e, false, err
+	}
+	now, found, err := s.one(ctx, "id = ?", e.ID)
+	if err != nil {
+		return e, false, err
+	}
+	if !found {
+		return e, false, errs.New("not_found")
+	}
+	if len(done) == 1 && done[0].RowsAffected > 0 {
+		return now, true, nil
+	}
+	// The write may have been sent twice: then the second found the work of the first.
+	t, k, r, err := texts(now)
+	return now, err == nil && now.Revision == e.Revision+1 && now.Owner == e.Owner && t == titles && k == keywords && r == read, err
+}

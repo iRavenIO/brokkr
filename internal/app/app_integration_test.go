@@ -277,7 +277,7 @@ func TestServices_StartReadyAndStopOnSIGTERM(t *testing.T) {
 				require.Equal(t, want, r.status(path), path)
 			}
 			const token, body = "odk_not_a_real_key", "what a caller sent"
-			for _, path := range []string{"/readyz", "/healthz", "/brokkr/v1/entries"} {
+			for _, path := range []string{"/readyz", "/healthz", "/brokkr/v1/nothing"} {
 				status, _ := ask(t, http.MethodPost, "http://"+r.public+path, token, body)
 				require.Equal(t, 404, status, path)
 			}

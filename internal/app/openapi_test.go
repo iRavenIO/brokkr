@@ -1,11 +1,14 @@
 package app
 
 import (
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/iRavenIO/odin/pkg/clock"
+	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/install"
 	"github.com/stretchr/testify/require"
 )
@@ -29,4 +32,27 @@ func TestOpenAPI_AgreesWithRoutes(t *testing.T) {
 		}
 	}
 	require.ElementsMatch(t, served, described)
+}
+
+// Every code that a route of Brokkr answers beside the common ones stands in the description, with its status.
+func TestOpenAPI_NamesTheErrors(t *testing.T) {
+	doc, err := openapi3.NewLoader().LoadFromFile("../../openapi.yaml")
+	require.NoError(t, err)
+	named := map[string]bool{}
+	for _, item := range doc.Paths.Map() {
+		for _, operation := range item.Operations() {
+			for status, answer := range operation.Responses.Map() {
+				for _, code := range regexp.MustCompile("`([a-z_]+)`").FindAllStringSubmatch(*answer.Value.Description, -1) {
+					if status != "200" && status != "201" {
+						require.Equal(t, status, strconv.Itoa(errs.New(code[1]).Status), code[1])
+						named[code[1]] = true
+					}
+				}
+			}
+		}
+	}
+	for _, code := range []string{"name_taken", "name_too_close", "too_many_entries", "group_unknown", "owner_unknown", "groups_unavailable",
+		"version_conflict", "idempotency_conflict", "forbidden", "not_found", "invalid_request"} {
+		require.True(t, named[code], code)
+	}
 }
