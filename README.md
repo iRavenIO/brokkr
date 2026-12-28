@@ -18,6 +18,25 @@ Brokkr does not trust what an author says about a skill. It computes facts from 
 
 The fact `hosts` lists the addresses that a text names. It cannot say what an agent will fetch because a text told it to. That is stopped by the network rule of the place where the agent runs.
 
+## Taking a version back
+
+| | `withdrawn`: a mistake | `blocked`: it does harm |
+|---|---|---|
+| Who | The publisher, or an administrator | An administrator or the owner |
+| New installs | No | No |
+| The files | As before, so old work can be repeated | `410 version_blocked`. Only an administrator or the owner still gets them |
+| Which versions | This one | Every version with the same files, in every entry. They are not taken again |
+
+Nothing leads back: the fix is a new version. When the current version is taken back, the entry has none, and no older one takes its place by itself.
+
+A block is written to the object store first, sealed with the key service, and then to rqlite. Every minute, and at its start, each copy of `library` compares the two and repairs the one that lacks a block. So a block outlives a restore of either from a backup, but not of both at once.
+
+| Alert | What it says |
+|---|---|
+| `brokkr.block.forged` | An object below `<tenant>/brokkr/blocked/` was not written by Brokkr, or its key is gone. It blocks nothing. Find out who can write to the bucket, then remove it: Brokkr writes a missing one again |
+| `brokkr.blocked.many` | 8,000 bundles are blocked. At 10,000 nothing more is published |
+| `brokkr.checker.changed` | A user became administrator or owner, or an identity was joined to one. This person can now check versions |
+
 ## Build and run
 
 You need Go 1.27, and `staticcheck` for `make check`. To run the program you need rqlite, Valkey, NATS with JetStream, an object store, a key service with the transit engine (OpenBao or Vault), and the program `odin` for the settings. The development stack in [`dev/` of `odin`](https://github.com/iRavenIO/odin/tree/main/dev) has the stores.

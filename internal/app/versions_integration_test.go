@@ -124,6 +124,7 @@ func (l *shelf) rows() int {
 func openVersions(t *testing.T, groups ...string) (*shelf, chan queue.Message) {
 	t.Helper()
 	l := openShelf(t, groups...)
+	removeBlocks(t, l.setup)
 	t.Cleanup(func() {
 		for _, key := range l.objects() {
 			require.NoError(t, l.stack.Blob(product).Delete(context.Background(), key))

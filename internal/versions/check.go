@@ -28,7 +28,6 @@ const (
 )
 
 func init() {
-	errs.Register("version_state", 409, "The state of this version does not allow it.")
 	errs.Register("fact_not_accepted", 409, "Some facts of this version have to be accepted by name.")
 }
 

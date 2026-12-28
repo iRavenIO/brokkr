@@ -6,6 +6,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestNextPass_NeverAtOnce(t *testing.T) {
+	require.Equal(t, checkEvery, nextPass(false))
+	require.Equal(t, passEvery, nextPass(true))
+}
+
 func TestReadBoot(t *testing.T) {
 	env := map[string]string{"ODIN_NAME": "north", "ODIN_BASE_URL": "https://odin.test", "ODIN_TENANT_ID": "tnt_one",
 		"ODIN_BROKKR_DB_URL": "http://db", "ODIN_CACHE_URL": "redis://cache", "ODIN_QUEUE_URL": "nats://queue",

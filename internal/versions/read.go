@@ -42,16 +42,24 @@ type view struct {
 	CheckedAt        *string         `json:"checked_at"`
 	SelfChecked      bool            `json:"self_checked"`
 	Accepted         []string        `json:"accepted"`
+	CalledBackBy     *string         `json:"called_back_by"`
+	CalledBackAt     *string         `json:"called_back_at"`
+	Reason           string          `json:"reason"`
 }
 
 func viewOf(e domain.Entry, v domain.Version) view {
 	at := func(ms int64) string { return time.UnixMilli(ms).UTC().Format(timeForm) }
 	out := view{ID: v.ID, Entry: e.Name, Number: v.Number, Digest: v.Digest, Files: v.Files, Bytes: v.Bytes, Label: v.Label,
 		AgentDescription: v.AgentDescription, Facts: v.Facts, Origin: v.Origin, State: v.State, Publisher: v.Publisher,
-		OfferedAt: at(v.OfferedAt), Checker: v.Checker, SelfChecked: v.SelfChecked, Accepted: append([]string{}, v.Accepted...)}
+		OfferedAt: at(v.OfferedAt), Checker: v.Checker, SelfChecked: v.SelfChecked, Accepted: append([]string{}, v.Accepted...),
+		CalledBackBy: v.CalledBackBy, Reason: v.Reason}
 	if v.CheckedAt != nil {
 		when := at(*v.CheckedAt)
 		out.CheckedAt = &when
+	}
+	if v.CalledBackAt != nil {
+		when := at(*v.CalledBackAt)
+		out.CalledBackAt = &when
 	}
 	return out
 }
@@ -98,6 +106,9 @@ func (s *Service) kept(ctx context.Context, digest string) (io.ReadCloser, error
 	c := credential.From(ctx)
 	if !slices.ContainsFunc(versions, func(v domain.Version) bool { return states.MayRead(c, v) }) {
 		return nil, errs.New("not_found")
+	}
+	if !states.MayInspect(c) && slices.ContainsFunc(versions, func(v domain.Version) bool { return v.State == domain.Blocked }) {
+		return nil, errs.New("version_blocked")
 	}
 	return s.Bundles.Get(ctx, digest)
 }

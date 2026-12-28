@@ -135,7 +135,7 @@ func TestMayCheck_StopsWidening(t *testing.T) {
 	authz.RegisterRole("developer", "brokkr.entries.read", "brokkr.publish")
 	entry := row("me", 1)
 	entry[7] = 3
-	version := []any{"bkv_3", "bke_1", 3, "sha256:0", 1, 1, "", "", "", "{}", `{"kind":"upload"}`, "checked", "me", 1, "other", 1, 0, "[]"}
+	version := []any{"bkv_3", "bke_1", 3, "sha256:0", 1, 1, "", "", "", "{}", `{"kind":"upload"}`, "checked", "me", 1, "other", 1, 0, "[]", nil, nil, ""}
 	told, asked := &heard{}, 0
 	db := always(t, first, entry, version, entry)
 	s := &Service{Store: &store.Entries{DB: db, Tenant: "tnt_1", Clock: clock.System{}}, Versions: &store.Versions{DB: db, Tenant: "tnt_1"}, Queue: told,

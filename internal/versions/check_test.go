@@ -21,15 +21,18 @@ import (
 	"github.com/iRavenIO/brokkr/internal/store"
 )
 
-// oneVersion is a database with one entry that has one offered version. It fails the test at a write.
-func oneVersion(t *testing.T) *rq.DB {
+// oneVersion is a database with one entry that has one offered version. It does not take a write, and counts them.
+func oneVersion(t *testing.T) (*rq.DB, *int) {
 	t.Helper()
+	writes := 0
 	entry := []any{"bke_1", "forms", "skill", "other", `{"en":{"title":"x","description":""}}`, "[]", "[]", nil, 1, "other", 1, 1}
-	version := []any{"bkv_1", "bke_1", 1, "sha256:0", 1, 1, "", "", "", "{}", `{"kind":"upload"}`, "offered", "other", 1, nil, nil, 0, "[]"}
+	version := []any{"bkv_1", "bke_1", 1, "sha256:0", 1, 1, "", "", "", "{}", `{"kind":"upload"}`, "offered", "other", 1, nil, nil, 0, "[]", nil, nil, ""}
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		if !strings.HasPrefix(r.URL.Path, "/db/query") {
-			t.Errorf("a write: %s", b)
+			writes++
+			_, _ = w.Write([]byte(`{"results":[{"error":"no"}]}`))
+			return
 		}
 		row := entry
 		if strings.Contains(string(b), "FROM brokkr_version") {
@@ -41,12 +44,13 @@ func oneVersion(t *testing.T) *rq.DB {
 	t.Cleanup(s.Close)
 	db, err := rq.Open(s.URL)
 	require.NoError(t, err)
-	return db
+	return db, &writes
 }
 
 func TestMayCheck_StopsTheCheckAndTheChoice(t *testing.T) {
 	authz.RegisterRole("admin", "brokkr.entries.read", "brokkr.publish", "brokkr.entries.manage", "brokkr.check")
-	db, asked := oneVersion(t), 0
+	db, writes := oneVersion(t)
+	asked := 0
 	s := &Service{Entries: &store.Entries{DB: db, Clock: clock.System{}}, Store: &store.Versions{DB: db, Clock: clock.System{}},
 		Unchecked: func() bool { return true }, MayCheck: func(_ credential.Caller, v domain.Version) (bool, error) {
 			asked++
@@ -61,6 +65,7 @@ func TestMayCheck_StopsTheCheckAndTheChoice(t *testing.T) {
 		require.Equal(t, "self_check", known(t, h(httptest.NewRecorder(), r)).Code, body)
 	}
 	require.Equal(t, 2, asked)
+	require.Zero(t, *writes)
 }
 
 func TestCompare(t *testing.T) {
