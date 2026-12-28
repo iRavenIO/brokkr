@@ -370,4 +370,37 @@ func TestCheck_BySomebodyElse(t *testing.T) {
 	require.Equal(t, 200, status, v.Error)
 	next(t, told, "checked", 4)
 	require.Empty(t, told)
+
+	// The author signed in at different times. One token does not say when.
+	signedIn := func(at any) person {
+		claims := map[string]any{"sub": author.id, "role": "admin"}
+		if at != nil {
+			claims["auth_time"] = at
+		}
+		return person{id: author.id, token: l.issuer.Token(t, claims)}
+	}
+	now := time.Now()
+	stale := []person{signedIn(nil), signedIn(now.Add(-10 * time.Minute).Unix()), signedIn(now.Add(time.Hour).Unix()), signedIn("now")}
+	fresh := signedIn(now.Unix())
+	publish(author, 5, packed(t, "SKILL.md", headOfSkill("forms", ""), "five.md", "x"))
+	next(t, told, "current", 5)
+	const own, everybody = versions + "/5", `{"read":"all_users"}`
+	for _, p := range stale {
+		refuse(p, own+"/check", `{}`, 403, "sign_in_again")
+		refuse(p, "/entries/forms/current", `{"version":4}`, 403, "sign_in_again")
+		l.refused(p, http.MethodPatch, "/entries/forms", everybody, 403, "sign_in_again")
+	}
+	status, v = l.step(fresh, own+"/check", `{}`)
+	require.Equal(t, 200, status, v.Error)
+	next(t, told, "checked", 5)
+	res, b = l.fetch(reader, http.MethodGet, own, "", nil)
+	require.Equal(t, 200, res.StatusCode)
+	require.NoError(t, json.Unmarshal(b, &row))
+	require.True(t, row.Self)
+	require.Equal(t, author.id, row.Checker)
+	status, v = l.step(fresh, "/entries/forms/current", `{"version":4}`)
+	require.Equal(t, 200, status, v.Error)
+	next(t, told, "current", 4)
+	l.done(fresh, http.MethodPatch, "/entries/forms", everybody, 200)
+	require.Empty(t, told)
 }

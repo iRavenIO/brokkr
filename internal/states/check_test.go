@@ -23,6 +23,9 @@ func TestMayCheck(t *testing.T) {
 	since := func(age time.Duration) func(credential.Caller) (time.Time, bool) {
 		return func(credential.Caller) (time.Time, bool) { return now.Add(-age), true }
 	}
+	signed := func(age time.Duration) credential.Caller {
+		return credential.Caller{User: "me", Role: "admin", SignedInAt: now.Add(-age)}
+	}
 	for name, c := range map[string]struct {
 		caller   credential.Caller
 		version  domain.Version
@@ -31,6 +34,8 @@ func TestMayCheck(t *testing.T) {
 		own      bool
 		code     string
 	}{
+		"own, token says it":   {signed(4 * time.Minute), mine, true, SignedIn, true, ""},
+		"own, token says old":  {signed(6 * time.Minute), mine, true, SignedIn, true, "sign_in_again"},
 		"another person":       {admin, others, false, SignedIn, false, ""},
 		"developer":            {developer, others, true, since(0), false, "forbidden"},
 		"developer, own":       {developer, mine, true, since(0), false, "forbidden"},
