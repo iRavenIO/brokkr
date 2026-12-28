@@ -169,6 +169,73 @@ func TestCheck_AWriteSentTwiceUndoesNothing(t *testing.T) {
 	require.Equal(t, int64(1), *read().Current)
 }
 
+func TestChange_AWriteSentTwiceUndoesNothing(t *testing.T) {
+	s := prepare(t)
+	s.migrate(t)
+	ctx := t.Context()
+	entries := &store.Entries{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}
+	group := ids.New("grp")
+	_, err := entries.Add(ctx, domain.Entry{ID: "bke_1", Name: "forms", Kind: "skill", Owner: "usr_a", Titles: domain.Titles{"en": {Title: "x"}},
+		Read: domain.Read{Groups: []string{group}}})
+	require.NoError(t, err)
+	read := func() domain.Entry {
+		e, found, err := entries.ByName(ctx, "forms")
+		require.NoError(t, err)
+		require.True(t, found)
+		return e
+	}
+	write := func(at *store.Entries, e domain.Entry, word string) (domain.Entry, bool) {
+		e.Keywords = []string{word}
+		now, done, err := at.Change(ctx, e)
+		require.NoError(t, err)
+		return now, done
+	}
+	notes := func(where string, args ...any) (n int64) {
+		require.NoError(t, s.db.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT COUNT(*) FROM brokkr_entry_change WHERE " + where, Args: args}, &n))
+		return n
+	}
+
+	// Between the two, somebody changes the same field, two times.
+	twice := &store.Entries{DB: s.twice(t, func() {
+		require.Equal(t, []string{"mine"}, read().Keywords)
+		for _, word := range []string{"theirs", "last"} {
+			_, done := write(entries, read(), word)
+			require.True(t, done)
+		}
+	}), Tenant: s.stack.Tenant, Clock: clock.System{}}
+	start := read()
+	now, done := write(twice, start, "mine")
+	require.True(t, done)
+	require.Equal(t, []string{"last"}, now.Keywords)
+	require.Equal(t, now, read())
+	require.Equal(t, start.Revision+3, now.Revision)
+	require.Equal(t, int64(3), notes("entry_id = 'bke_1'"))
+
+	// Sent twice with nobody in between, it is one change.
+	alone := &store.Entries{DB: s.twice(t, func() {}), Tenant: s.stack.Tenant, Clock: clock.System{}}
+	was := read()
+	now, done = write(alone, was, "alone")
+	require.True(t, done)
+	require.Equal(t, was.Revision+1, now.Revision)
+
+	// A real conflict writes nothing, also when the other wrote the same.
+	now, done = write(entries, was, "alone")
+	require.False(t, done)
+	require.Equal(t, was.Revision+1, now.Revision)
+	require.Equal(t, int64(4), notes("entry_id = 'bke_1'"))
+
+	// Old notes go, some at each change, and the new ones stay.
+	_, err = s.db.Exec(ctx, rq.Stmt{SQL: "INSERT INTO brokkr_entry_change (id, entry_id, at, tenant_id) WITH RECURSIVE n(i) AS" +
+		" (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 150) SELECT 'old_' || i, 'bke_2', i, ? FROM n", Args: []any{s.stack.Tenant}})
+	require.NoError(t, err)
+	for _, left := range []int64{50, 0} {
+		_, done = write(entries, read(), "more")
+		require.True(t, done)
+		require.Equal(t, left, notes("entry_id = 'bke_2'"))
+	}
+	require.Equal(t, int64(6), notes("entry_id = 'bke_1'"))
+}
+
 func TestCheck_BySomebodyElse(t *testing.T) {
 	group, more := ids.New("grp"), ids.New("grp")
 	l, told := openVersions(t, group, more)

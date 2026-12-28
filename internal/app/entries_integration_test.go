@@ -344,10 +344,7 @@ func TestEntries_StoredOnceAndBounded(t *testing.T) {
 
 	mine, theirs := first, first
 	mine.Keywords, theirs.Keywords = []string{"mine"}, []string{"theirs"}
-	now, done, err := shelf.Change(ctx, mine)
-	require.NoError(t, err)
-	require.True(t, done)
-	_, done, err = shelf.Change(ctx, mine)
+	now, done, err := (&store.Entries{DB: s.twice(t, func() {}), Tenant: s.stack.Tenant, Clock: clock.System{}}).Change(ctx, mine)
 	require.NoError(t, err)
 	require.True(t, done, "a write that was sent twice")
 	left, done, err := shelf.Change(ctx, theirs)
