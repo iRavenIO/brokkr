@@ -2,7 +2,7 @@
 
 The workshop of Odin: skills, plugins and tools for agents, each with its versions.
 
-**Coming soon.** There is no program to run yet. The first part is here: [`bundle`](bundle), the package that names a set of files by one digest and checks them. The rest of this page says what Brokkr is going to do. It can still change while it is designed.
+**It is being built. It keeps no skills yet.** The program starts, declares its settings and roles, and says whether it is ready. The package [`bundle`](bundle) names a set of files by one digest and checks them. The rest of this page says what Brokkr is going to do. It can still change while it is designed.
 
 ## What it will do
 
@@ -17,6 +17,48 @@ What an agent may do with a tool is for [Forseti](https://github.com/iRavenIO/fo
 Brokkr does not trust what an author says about a skill. It computes facts from the files: which programs run when the skill loads, which tools it uses without a question, which servers it asks for, which scripts and addresses it holds, and which characters nobody can see. What Brokkr does not know, such as an unknown field in the head of `SKILL.md`, it refuses. It also refuses a file that agents obey as standing instructions, such as `CLAUDE.md` or `AGENTS.md`: a template needs another name, for example `CLAUDE.md.template`.
 
 The fact `hosts` lists the addresses that a text names. It cannot say what an agent will fetch because a text told it to. That is stopped by the network rule of the place where the agent runs.
+
+## Build and run
+
+You need Go 1.27, and `staticcheck` for `make check`. To run the program you need rqlite, Valkey, NATS with JetStream, an object store, a key service with the transit engine (OpenBao or Vault), and the program `odin` for the settings. The development stack in [`dev/` of `odin`](https://github.com/iRavenIO/odin/tree/main/dev) has the stores.
+
+```sh
+make build
+./bin/brokkr version
+```
+
+| First argument | What it does | Its key in the key service |
+|---|---|---|
+| `library` | Will keep the skills and read uploaded archives | `odin-brokkr-bundles` |
+| `sign` | Will sign the lists of what may be used. It never reads an uploaded archive | `odin-brokkr-signing` |
+| `migrate` | Makes the tables and the streams of the queue. A second run changes nothing | |
+| `version` | Prints the release | |
+
+Give each service a token of its own. The one that reads files from strangers must not be able to open the key that signs.
+
+A service answers on `ODIN_HTTP_ADDR` (`:8080`), and on `ODIN_INTERNAL_ADDR` (`:8081`) with `/healthz`, `/readyz` and `/metrics`. When it is not ready, the log line `service.not_ready` names the first thing that is missing in `code`:
+
+| `code` | What to look at |
+|---|---|
+| `settings` | Odin has not published the settings of Brokkr yet |
+| `tables` | rqlite does not answer, or `brokkr migrate` has not run |
+| `cache`, `key_service` | It does not answer |
+| `queue` | It does not answer. Both services need it to start. A running `sign` stays ready without it |
+| `object_store` | It does not answer, it refuses, or its settings in Odin are wrong. Its key needs the rights to read, write, delete and list below `<tenant>/brokkr/`. `sign` does not use it |
+| `key_refused` | The service's token may not use its key |
+
+Boot settings: `ODIN_NAME`, `ODIN_BASE_URL`, `ODIN_TENANT_ID`, `ODIN_BROKKR_DB_URL`, `ODIN_CACHE_URL`, `ODIN_QUEUE_URL`, `ODIN_KEYSERVICE_URL`, and either `ODIN_KEYSERVICE_ROLE` or, for development, `ODIN_KEYSERVICE_TOKEN_FILE`. Optional: `ODIN_TRUSTED_PROXIES` (1) and `ODIN_LOG_LEVEL=debug`.
+
+| Setting in Odin | Default | Who writes it |
+|---|---|---|
+| `brokkr.install.unchecked` | `false` | the owner |
+| `brokkr.check.self` | `false` | the owner |
+| `brokkr.index.hours` | 72 (1 to 720) | an administrator |
+| `brokkr.bundle.max_mib` | 16 (1 to 64) | an administrator |
+| `brokkr.bundle.max_files` | 512 (1 to 2048) | an administrator |
+| `brokkr.publish.per_hour` | 30 (1 to 1000) | an administrator |
+
+`make check` and `make test` need nothing else. `make itest` needs the development stack, with no tables of Odin or Brokkr in it: the tests make them and remove them.
 
 ## Part of Odin
 
