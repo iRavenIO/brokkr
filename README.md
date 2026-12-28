@@ -18,6 +18,8 @@ Brokkr does not trust what an author says about a skill. It computes facts from 
 
 The fact `hosts` lists the addresses that a text names. It cannot say what an agent will fetch because a text told it to. That is stopped by the network rule of the place where the agent runs.
 
+A person may check their own version when the owner has switched on `brokkr.check.self`, and only within 5 minutes after signing in. For that Brokkr needs a Heimdall that writes the time of the sign-in into its tokens. With an older one it refuses with `403 sign_in_again`.
+
 ## Taking a version back
 
 | | `withdrawn`: a mistake | `blocked`: it does harm |

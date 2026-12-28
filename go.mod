@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/getkin/kin-openapi v0.154.0
-	github.com/iRavenIO/odin v0.0.0-20261228034021-5d2bc878f554
+	github.com/iRavenIO/odin v0.0.0-20261228053927-3edb722ac5ce
 	github.com/stretchr/testify v1.12.1
 	go.yaml.in/yaml/v3 v3.0.5
 	golang.org/x/text v0.45.0

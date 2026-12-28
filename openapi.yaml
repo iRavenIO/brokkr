@@ -209,7 +209,7 @@ paths:
       description: >-
         `brokkr.check`, and another person than the publisher. Never a key. The version becomes the current one of its entry when its
         number is above the current one, or when there is none. With the setting `brokkr.check.self` a person may check their own
-        version, with a sign-in of the last 5 minutes. This release does not know the time of the sign-in and refuses.
+        version, with a sign-in of the last 5 minutes. A token that does not say when the person signed in is refused.
       requestBody:
         required: true
         content:

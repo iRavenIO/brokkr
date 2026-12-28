@@ -48,6 +48,6 @@ func (k Checks) MayCheck(c credential.Caller, v domain.Version) (self bool, err 
 	return true, nil
 }
 
-// SignedIn does not know the time, because the caller does not carry it yet (iRavenIO/odin#39). So nobody checks their own
-// version, whatever the setting says.
-func SignedIn(credential.Caller) (time.Time, bool) { return time.Time{}, false }
+// SignedIn gives the time of the sign-in that the caller's token carries. A Heimdall that does not write it, and a token of
+// another application, leave it not known.
+func SignedIn(c credential.Caller) (time.Time, bool) { return c.SignedInAt, !c.SignedInAt.IsZero() }
