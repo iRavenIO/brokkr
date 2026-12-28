@@ -1,4 +1,4 @@
-package entries
+package states
 
 import (
 	"testing"
@@ -43,13 +43,13 @@ func TestRights(t *testing.T) {
 		"nobody":                   {user("", ""), false, false, false, false, false, false, false},
 		"attribute in other words": {user("", "True"), false, false, false, false, false, false, false},
 	} {
-		require.Equal(t, c.publish, mayPublish(c.caller), name)
-		require.Equal(t, c.seeMine, maySee(c.caller, mine), name)
-		require.Equal(t, c.seeOthers, maySee(c.caller, others), name)
-		require.Equal(t, c.changeMine, mayChange(c.caller, mine), name)
-		require.Equal(t, c.changeOthers, mayChange(c.caller, others), name)
-		require.Equal(t, c.widenMine, mayWiden(c.caller, mine), name)
-		require.Equal(t, c.widenOthers, mayWiden(c.caller, others), name)
-		require.False(t, mayWiden(c.caller, checked), name)
+		require.Equal(t, c.publish, MayMake(c.caller) == nil, name)
+		require.Equal(t, c.seeMine, MaySee(c.caller, mine), name)
+		require.Equal(t, c.seeOthers, MaySee(c.caller, others), name)
+		require.Equal(t, c.changeMine, MayChange(c.caller, mine), name)
+		require.Equal(t, c.changeOthers, MayChange(c.caller, others), name)
+		require.Equal(t, c.widenMine, MayWiden(c.caller, mine), name)
+		require.Equal(t, c.widenOthers, MayWiden(c.caller, others), name)
+		require.False(t, MayWiden(c.caller, checked), name)
 	}
 }

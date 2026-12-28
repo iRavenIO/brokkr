@@ -113,6 +113,14 @@ func (Skill) Facts(files []bundle.File, root string) (facts.Facts, error) {
 }
 
 func (Skill) GivenName(files []bundle.File, root string) (string, error) {
+	return ofHead(files, root, "name", "name_missing")
+}
+
+func (Skill) Description(files []bundle.File, root string) (string, error) {
+	return ofHead(files, root, "description", "description_missing")
+}
+
+func ofHead(files []bundle.File, root, field, missing string) (string, error) {
 	if err := checkRoot(root); err != nil {
 		return "", err
 	}
@@ -120,11 +128,11 @@ func (Skill) GivenName(files []bundle.File, root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	name, ok := textOf(head, "name")
+	text, ok := textOf(head, field)
 	if !ok {
-		return "", &Refusal{Path: path.Join(root, skillFile), Rule: "name_missing"}
+		return "", &Refusal{Path: path.Join(root, skillFile), Rule: missing}
 	}
-	return name, nil
+	return text, nil
 }
 
 // headOf also keeps in the file what the head says to a parser.

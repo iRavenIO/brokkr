@@ -216,6 +216,7 @@ func (r *running) stop() string {
 	require.NoError(r.t, r.cmd.Process.Signal(syscall.SIGTERM))
 	for r.lines.Scan() {
 		r.log.WriteString(r.lines.Text() + "\n")
+		r.t.Log(r.lines.Text())
 	}
 	require.NoError(r.t, r.cmd.Wait(), "%s", r.log.String())
 	return r.log.String() + r.faults.String()

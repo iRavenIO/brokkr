@@ -189,7 +189,7 @@ func TestEntries_MadeReadAndRefused(t *testing.T) {
 		{admin, body("pdf-forms", "plugin", "[]"), 409, "name_taken"},
 		{admin, body("pdfforms", "skill", "[]"), 409, "name_too_close"},
 		{reader, body("new", "skill", "[]"), 403, "forbidden"},
-		{nobody, body("new", "skill", `["`+in+`"]`), 403, "forbidden"},
+		{nobody, body("new", "skill", `["`+in+`"]`), 403, "attributes_missing"},
 		{guest, body("new", "skill", `["`+out+`"]`), 403, "forbidden"},
 		{guest, body("new", "skill", `["`+in+`","`+out+`"]`), 403, "forbidden"},
 		{guest, body("new", "skill", `"all_users"`), 403, "forbidden"},
