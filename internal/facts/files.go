@@ -2,12 +2,15 @@ package facts
 
 import (
 	"bytes"
+	"encoding/hex"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/iRavenIO/brokkr/bundle"
 )
@@ -116,10 +119,14 @@ func hasEnding(place string, endings []string) bool {
 // The readers of web addresses also take no slash, one, more than two, and backslashes.
 var addressStart = regexp.MustCompile(`(?i)(https?|wss?|ftp):[/\\]*|[a-z][0-9a-z+.-]*://`)
 
+var percentCode = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+
 const (
 	endOfHost  = " \t\r\n\f\v/?#"
 	besideHost = "\\\"'<>`(){}|,;"
-	mostHost   = 255
+	// betweenHosts also ends a host for a person, and a colon begins the port.
+	betweenHosts = "\\\"'<>`(){}|:"
+	mostHost     = 255
 )
 
 // addHosts names every host that a reader of the address could go to. What stands before an "@" is a user, whatever
@@ -127,26 +134,34 @@ const (
 func addHosts(hosts map[string]bool, text string) {
 	ends := finder{text: text, chars: endOfHost}
 	besides := finder{text: text, chars: besideHost}
-	dots := finder{text: text, chars: "."}
 	ats := finder{text: text, chars: "@"}
+	// Many addresses can have one host, behind the last "@". It is read once.
+	read := map[int]bool{}
 	for _, found := range addressStart.FindAllStringIndex(text, -1) {
 		start := found[1]
-		end := ends.next(start)
-		if text[start-1] == ':' && dots.next(start) >= end {
-			continue // Such as http:80, which is no address.
+		bare := text[start-1] == ':'
+		if bare && found[0] > 0 && isPlainWord(text[found[0]-1]) {
+			continue // Such as rows:x, which is no address.
 		}
+		add := func(from, to int) {
+			if !read[from] {
+				read[from] = true
+				addHost(hosts, text[from:to], bare && from == start)
+			}
+		}
+		end := ends.next(start)
 		stop := min(besides.next(start), end)
 		// The user ends at the last "@", so each one before it is passed over once for all that starts before it.
 		first := ats.next(start)
 		if first >= end {
-			addHost(hosts, text[start:end])
+			add(start, end)
 			continue
 		}
-		addHost(hosts, text[ats.last(start, end)+1:end])
+		add(ats.last(start, end)+1, end)
 		if first > stop {
-			addHost(hosts, text[start:stop])
+			add(start, stop)
 		} else if stop < end {
-			addHost(hosts, text[ats.last(start, stop)+1:stop])
+			add(ats.last(start, stop)+1, stop)
 		}
 	}
 }
@@ -182,22 +197,76 @@ func (f *finder) last(start, end int) int {
 	return f.lasts[end]
 }
 
-func addHost(hosts map[string]bool, host string) {
+func isPlainWord(b byte) bool {
+	return b >= '0' && b <= '9' || b|0x20 >= 'a' && b|0x20 <= 'z'
+}
+
+// isPort finds the number in http:80, which is no host.
+func isPort(host string) bool {
+	return len(host) <= 5 && strings.Trim(host, "0123456789") == ""
+}
+
+// addHost takes the text from the start of a host to where it ends for every reader. Bare is a host without a slash
+// before it.
+func addHost(hosts map[string]bool, text string, bare bool) {
+	if strings.HasPrefix(text, "[") {
+		text = text[:min(len(text), mostHost)]
+		if end := strings.IndexByte(text, ']'); end > 0 {
+			keepHost(hosts, text[:end+1])
+			return
+		}
+		text = text[1:]
+	}
+	if n := strings.IndexAny(text, betweenHosts); n >= 0 {
+		text = text[:n]
+	}
+	host, rest := text, ""
+	if n := strings.IndexAny(text, ",;"); n >= 0 {
+		host, rest = text[:n], text[n:]
+	}
+	host = strings.TrimRight(readHost(host), ".!*_]")
+	if !bare || !isPort(host) {
+		keepHost(hosts, host)
+	}
+	// A comma is a part of the host for some readers, and stands between two things for a person.
+	if whole := strings.TrimRight(readHost(text), ".!*_],;"); strings.Contains(strings.TrimLeft(readHost(rest), ",;."), ".") && len(whole) > len(host) {
+		keepHost(hosts, whole)
+	}
+}
+
+func keepHost(hosts map[string]bool, host string) {
+	host = strings.ToValidUTF8(strings.ToLower(strings.ReplaceAll(host, "\u0130", "i\u0307")), "\uFFFD")
 	if len(host) > mostHost {
-		host = host[:mostHost] + "…"
-	}
-	if n := strings.IndexAny(host, besideHost); n >= 0 {
-		host = host[:n]
-	}
-	if end := strings.IndexByte(host, ']'); strings.HasPrefix(host, "[") && end > 0 {
-		host = host[:end+1]
-	} else {
-		host, _, _ = strings.Cut(host, ":")
-		host = strings.TrimRight(host, ".!*_]")
+		host = strings.ToValidUTF8(host[:mostHost], "") + "…"
 	}
 	if host != "" {
-		hosts[strings.ToValidUTF8(strings.ToLower(host), "\uFFFD")] = true
+		hosts[host] = true
 	}
+}
+
+// notInHost are the characters that end or break a host for every reader.
+const notInHost = " #/:<>?@[\\]^|%"
+
+// readHost gives a host as a reader of addresses understands it, or as it stands when that can be no host.
+func readHost(host string) string {
+	plain := percentCode.ReplaceAllStringFunc(host, func(code string) string {
+		b, _ := hex.DecodeString(code[1:])
+		return string(b)
+	})
+	if !utf8.ValidString(plain) {
+		return host
+	}
+	plain = norm.NFKC.String(strings.Map(func(r rune) rune {
+		if unicode.Is(ignorable, r) {
+			return -1
+		}
+		return r
+	}, plain))
+	plain = strings.ReplaceAll(plain, "\u3002", ".")
+	if strings.ContainsFunc(plain, unicode.IsControl) || strings.ContainsAny(plain, notInHost) {
+		return host
+	}
+	return plain
 }
 
 func countHidden(text string) int {

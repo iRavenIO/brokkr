@@ -30,6 +30,7 @@ A `Refusal` has the path and one of these names.
 | `path_backslash` | A backslash |
 | `path_absolute` | A path that begins with `/`, or with a letter and a colon as on Windows |
 | `path_part` | A part that is empty, `.` or `..` |
+| `path_not_portable` | A part that not every usual file system can hold: it ends in a dot or a space, holds one of `<>:"\|?*`, is a device name of Windows (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1` to `COM9`, `LPT1` to `LPT9`, and these with `¹`, `²`, `³`), also before an extension, or has at most eight characters that end in `~` and digits, also before an extension |
 | `path_not_nfc` | A path that is not in the Unicode form NFC |
 | `paths_equal` | Two paths, or two folders above them, that are the same or become the same after NFKC and full case folding (the compatibility caseless match of the Unicode Standard, D146) |
 | `path_is_folder` | A file whose path is also a folder of another file |
