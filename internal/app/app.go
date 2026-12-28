@@ -457,6 +457,9 @@ func (p *program) serve(ctx context.Context) error {
 		})
 		work.Go(func() { p.watch(background) })
 		work.Go(func() { p.passes(background) })
+		if copies, ok := p.cache.(cache.Registry); ok {
+			work.Go(func() { (&heimdall{cache: copies}).watch(background) })
+		}
 	}
 	var servers []*http.Server
 	defer func() {
