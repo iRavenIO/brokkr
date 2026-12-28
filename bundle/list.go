@@ -84,6 +84,11 @@ func checkPath(path string) error {
 			return refuse(path, PathPart)
 		}
 	}
+	for part := range strings.SplitSeq(path, "/") {
+		if !isPortable(part) {
+			return refuse(path, PathNotPortable)
+		}
+	}
 	if !isNFC(path) {
 		return refuse(path, PathNotNFC)
 	}
@@ -97,6 +102,37 @@ func isControl(r rune) bool {
 // hasDrive finds a path such as C:/x, which is absolute on Windows.
 func hasDrive(path string) bool {
 	return len(path) >= 2 && path[1] == ':' && (path[0]|0x20 >= 'a' && path[0]|0x20 <= 'z')
+}
+
+// isPortable says whether every usual file system can hold the name of a file or a folder as it is written.
+func isPortable(part string) bool {
+	if strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") || strings.ContainsAny(part, `<>:"|?*`) {
+		return false
+	}
+	name, _, _ := strings.Cut(part, ".")
+	return !isDevice(strings.TrimRight(name, " ")) && !isShort(name)
+}
+
+// isDevice finds the names that Windows keeps for devices, whatever ending follows.
+func isDevice(name string) bool {
+	switch name = strings.ToUpper(name); name {
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
+		return true
+	}
+	number, found := strings.CutPrefix(name, "COM")
+	if !found {
+		number, found = strings.CutPrefix(name, "LPT")
+	}
+	return found && utf8.RuneCountInString(number) == 1 && strings.Contains("123456789¹²³", number)
+}
+
+// isShort finds the form of the names that Windows makes for longer ones, such as LONGNA~1.
+func isShort(name string) bool {
+	if utf8.RuneCountInString(name) > 8 {
+		return false
+	}
+	start := strings.TrimRight(name, "0123456789")
+	return start != name && strings.HasSuffix(start, "~")
 }
 
 // names holds each file and each folder above it, by the form in which a file system may compare them.

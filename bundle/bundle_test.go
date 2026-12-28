@@ -144,11 +144,45 @@ func TestEveryControlCharacterIsRefused(t *testing.T) {
 	for _, r := range append(control, 0x2028, 0x2029) {
 		wantRefusal(t, checkPath("a"+string(r)), PathControl, "a"+string(r))
 	}
-	for _, path := range []string{"a b", "a~", "a\u00A0b", "a\u2027", "a\u202A", "...", "a..b", ".hidden", "1:2"} {
+	for _, path := range []string{"a b", "a~", "a\u00A0b", "a\u2027", "a\u202A", "a..b", ".hidden"} {
 		if err := checkPath(path); err != nil {
 			t.Errorf("%q: %v", path, err)
 		}
 	}
+}
+
+func TestPortableNames(t *testing.T) {
+	refused := []string{"a.", "...", "a ", "a.md ", "1:2", "ab:c", "~1", "a~1", "LONGNA~1.MD", "ab~123.tar.gz", "CON .txt"}
+	for _, r := range `<>:"|?*` {
+		refused = append(refused, "ab"+string(r)+"c")
+	}
+	for _, name := range []string{"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} {
+		refused = append(refused, name, strings.ToLower(name)+".md", name+".tar.gz")
+	}
+	for _, name := range []string{"COM", "lpt"} {
+		for _, r := range "123456789¹²³" {
+			refused = append(refused, name+string(r), name+string(r)+".md")
+		}
+	}
+	for _, name := range refused {
+		for _, path := range []string{name, "docs/" + name, name + "/x"} {
+			wantRefusal(t, checkPath(path), PathNotPortable, path)
+		}
+	}
+	for _, name := range []string{".hidden", "a..b", "a b", " a", "console.md", "com", "com0", "com10", "lpt", "my.con", "a~", "a~b", "a-1", "12",
+		"long-name~1", "größe~1~x", "a.b~1", "a$"} {
+		if err := checkPath(name); err != nil {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+}
+
+func TestCheckRefusesANameThatIsNotPortable(t *testing.T) {
+	folder := t.TempDir()
+	if err := os.WriteFile(filepath.Join(folder, "a~1"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, Check(folder, Digest("")), PathNotPortable, "a~1")
 }
 
 // counter says how much of an archive was taken.
@@ -332,7 +366,7 @@ func TestAFailedWriteLeavesNothing(t *testing.T) {
 }
 
 func TestWriteRefusesFilesThatReadWouldRefuse(t *testing.T) {
-	for path, rule := range map[string]Rule{"../x": PathPart, "/x": PathAbsolute, "a\nb": PathControl} {
+	for path, rule := range map[string]Rule{"../x": PathPart, "/x": PathAbsolute, "nul.md": PathNotPortable, "a\nb": PathControl} {
 		folder := filepath.Join(t.TempDir(), "bundle")
 		wantRefusal(t, Write([]File{{Path: path}}, folder), rule, path)
 		if _, err := os.Lstat(folder); !errors.Is(err, os.ErrNotExist) {

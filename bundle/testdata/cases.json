@@ -74,6 +74,41 @@
       "path": "a//x"
     },
     {
+      "file": "path-dot-at-end.tar",
+      "max_files": 512,
+      "max_bytes": 16777216,
+      "rule": "path_not_portable",
+      "path": "a./x"
+    },
+    {
+      "file": "path-space-at-end.tar",
+      "max_files": 512,
+      "max_bytes": 16777216,
+      "rule": "path_not_portable",
+      "path": "a "
+    },
+    {
+      "file": "path-colon.tar",
+      "max_files": 512,
+      "max_bytes": 16777216,
+      "rule": "path_not_portable",
+      "path": "ab:c"
+    },
+    {
+      "file": "path-device.tar",
+      "max_files": 512,
+      "max_bytes": 16777216,
+      "rule": "path_not_portable",
+      "path": "docs/aux.md"
+    },
+    {
+      "file": "path-short-name.tar",
+      "max_files": 512,
+      "max_bytes": 16777216,
+      "rule": "path_not_portable",
+      "path": "LONGNA~1.MD"
+    },
+    {
       "file": "path-line-feed.tar",
       "max_files": 512,
       "max_bytes": 16777216,
