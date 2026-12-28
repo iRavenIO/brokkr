@@ -44,8 +44,8 @@ func MayChange(c credential.Caller, e domain.Entry) bool {
 	return MaySee(c, e) && (c.User == e.Owner || authz.RoleHolds(c.Role, "brokkr.entries.manage"))
 }
 
-// MayWiden says whether the caller may show the entry to more people. Nobody has checked it for them, so once it has a
-// version this takes more than being its owner.
+// MayWiden says whether the caller may show an entry without a current version to more people. With one, MayCheck of that
+// version decides.
 func MayWiden(c credential.Caller, e domain.Entry) bool {
 	return e.Current == nil && c.User == e.Owner && MayMake(c) == nil
 }

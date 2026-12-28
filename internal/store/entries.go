@@ -162,3 +162,29 @@ func (s *Entries) Change(ctx context.Context, e domain.Entry) (domain.Entry, boo
 	t, k, r, err := texts(now)
 	return now, err == nil && now.Revision == e.Revision+1 && now.Owner == e.Owner && t == titles && k == keywords && r == read, err
 }
+
+// Current gives the current version of an entry as it is now, or nil.
+func (s *Entries) Current(ctx context.Context, id string) (*int64, error) {
+	e, _, err := s.one(ctx, "id = ?", id)
+	return e.Current, err
+}
+
+// Choose makes a version the current one if it is in one of the states when the write comes and nobody changed the entry since
+// it was read. It gives the entry as it is stored.
+func (s *Entries) Choose(ctx context.Context, e domain.Entry, number int64, states []string) (domain.Entry, error) {
+	in, err := json.Marshal(states)
+	if err != nil {
+		return e, err
+	}
+	if _, err := s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE brokkr_entry SET current = ?, revision = revision + 1, changed_at = ? WHERE tenant_id = ? AND id = ?" +
+		" AND revision = ? AND current IS NOT ? AND EXISTS (SELECT 1 FROM brokkr_version WHERE entry_id = ? AND number = ?" +
+		" AND state IN (SELECT value FROM json_each(?)))",
+		Args: []any{number, s.Clock.Now().UnixMilli(), s.Tenant, e.ID, e.Revision, number, e.ID, number, string(in)}}); err != nil {
+		return e, err
+	}
+	now, found, err := s.one(ctx, "id = ?", e.ID)
+	if err == nil && !found {
+		err = errs.New("not_found")
+	}
+	return now, err
+}

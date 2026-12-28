@@ -12,6 +12,8 @@ const (
 	MaxVersions = 1000
 	// Offered is the state of a version that nobody has checked.
 	Offered = "offered"
+	// Checked is the state of a version that a second person has checked.
+	Checked = "checked"
 
 	maxLabel   = 64
 	maxAddress = 500
@@ -36,6 +38,13 @@ type Version struct {
 	State     string
 	Publisher string
 	OfferedAt int64
+	// Checker and CheckedAt are nil before the check.
+	Checker   *string
+	CheckedAt *int64
+	// SelfChecked says that the publisher was the checker.
+	SelfChecked bool
+	// Accepted names the facts that the checker took by name.
+	Accepted []string
 }
 
 // ValidLabel says whether a label is short and shows as it is written. It can be empty.

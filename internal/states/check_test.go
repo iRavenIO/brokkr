@@ -1,0 +1,51 @@
+package states
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/iRavenIO/odin/pkg/authz"
+	"github.com/iRavenIO/odin/pkg/clock"
+	"github.com/iRavenIO/odin/pkg/credential"
+
+	"github.com/iRavenIO/brokkr/internal/domain"
+)
+
+func TestMayCheck(t *testing.T) {
+	authz.RegisterRole("admin", "brokkr.entries.read", "brokkr.publish", "brokkr.entries.manage", "brokkr.check")
+	authz.RegisterRole("developer", "brokkr.entries.read", "brokkr.publish")
+	admin, developer := credential.Caller{User: "me", Role: "admin"}, credential.Caller{User: "me", Role: "developer"}
+	guest := credential.Caller{User: "me", Attrs: map[string]string{publishAttribute: "true"}}
+	mine, others := domain.Version{Publisher: "me"}, domain.Version{Publisher: "other"}
+	now := clock.System{}.Now()
+	since := func(age time.Duration) func(credential.Caller) (time.Time, bool) {
+		return func(credential.Caller) (time.Time, bool) { return now.Add(-age), true }
+	}
+	for name, c := range map[string]struct {
+		caller   credential.Caller
+		version  domain.Version
+		self     bool
+		signedIn func(credential.Caller) (time.Time, bool)
+		own      bool
+		code     string
+	}{
+		"another person":       {admin, others, false, SignedIn, false, ""},
+		"developer":            {developer, others, true, since(0), false, "forbidden"},
+		"developer, own":       {developer, mine, true, since(0), false, "forbidden"},
+		"guest, own":           {guest, mine, true, since(0), false, "forbidden"},
+		"own":                  {admin, mine, false, since(0), true, "self_check"},
+		"own, allowed":         {admin, mine, true, since(4 * time.Minute), true, ""},
+		"own, old sign-in":     {admin, mine, true, since(6 * time.Minute), true, "sign_in_again"},
+		"own, sign-in to come": {admin, mine, true, since(-time.Hour), true, "sign_in_again"},
+		"own, not known":       {admin, mine, true, SignedIn, true, "sign_in_again"},
+	} {
+		k := Checks{Self: func() bool { return c.self }, Clock: clock.System{}, SignedIn: c.signedIn}
+		own, err := k.MayCheck(c.caller, c.version)
+		require.Equal(t, c.own, own, name)
+		require.Equal(t, c.code, code(err), name)
+	}
+	_, err := Checks{Self: func() bool { return false }}.MayCheck(admin, mine)
+	require.ErrorContains(t, err, "brokkr.check.self")
+}

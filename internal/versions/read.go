@@ -38,12 +38,22 @@ type view struct {
 	State            string          `json:"state"`
 	Publisher        string          `json:"publisher"`
 	OfferedAt        string          `json:"offered_at"`
+	Checker          *string         `json:"checker"`
+	CheckedAt        *string         `json:"checked_at"`
+	SelfChecked      bool            `json:"self_checked"`
+	Accepted         []string        `json:"accepted"`
 }
 
 func viewOf(e domain.Entry, v domain.Version) view {
-	return view{ID: v.ID, Entry: e.Name, Number: v.Number, Digest: v.Digest, Files: v.Files, Bytes: v.Bytes, Label: v.Label,
+	at := func(ms int64) string { return time.UnixMilli(ms).UTC().Format(timeForm) }
+	out := view{ID: v.ID, Entry: e.Name, Number: v.Number, Digest: v.Digest, Files: v.Files, Bytes: v.Bytes, Label: v.Label,
 		AgentDescription: v.AgentDescription, Facts: v.Facts, Origin: v.Origin, State: v.State, Publisher: v.Publisher,
-		OfferedAt: time.UnixMilli(v.OfferedAt).UTC().Format(timeForm)}
+		OfferedAt: at(v.OfferedAt), Checker: v.Checker, SelfChecked: v.SelfChecked, Accepted: append([]string{}, v.Accepted...)}
+	if v.CheckedAt != nil {
+		when := at(*v.CheckedAt)
+		out.CheckedAt = &when
+	}
+	return out
 }
 
 type listed struct {
@@ -62,24 +72,13 @@ func filesOf(list string) []listed {
 }
 
 func (s *Service) get(w http.ResponseWriter, r *http.Request) error {
-	ctx := r.Context()
-	number, err := strconv.ParseInt(r.PathValue("number"), 10, 64)
-	if err != nil || strconv.FormatInt(number, 10) != r.PathValue("number") {
-		return errs.New("not_found")
-	}
-	e, found, err := s.Entries.ByName(ctx, r.PathValue("name"))
+	number, err := numberOf(r.PathValue("number"))
 	if err != nil {
 		return err
 	}
-	if !found {
-		return errs.New("not_found")
-	}
-	v, found, err := s.Store.ByNumber(ctx, e.ID, number)
+	e, v, err := s.seen(r, number)
 	if err != nil {
 		return err
-	}
-	if !found || !states.MayRead(credential.From(ctx), v) {
-		return errs.New("not_found")
 	}
 	return httpx.JSON(w, http.StatusOK, struct {
 		view

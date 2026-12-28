@@ -20,7 +20,7 @@ func MayPublish(c credential.Caller, e domain.Entry) error {
 }
 
 // MayRead says whether the caller may read a version and its files. Nobody has checked one that is offered, so only its
-// publisher and those who check get it.
+// publisher and those who check get it. One that is checked is for every member.
 func MayRead(c credential.Caller, v domain.Version) bool {
-	return authz.RoleHolds(c.Role, "brokkr.check") || c.User == v.Publisher && (IsMember(c) || IsGuest(c))
+	return authz.RoleHolds(c.Role, "brokkr.check") || v.State == domain.Checked && IsMember(c) || c.User == v.Publisher && (IsMember(c) || IsGuest(c))
 }

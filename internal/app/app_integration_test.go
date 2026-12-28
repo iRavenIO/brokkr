@@ -37,6 +37,8 @@ type setup struct {
 	cache   cache.Client
 	program string
 	env     []string
+	// more are settings beside those of the object store.
+	more map[string]any
 }
 
 // prepare builds the program and gives it an empty database. The tables and the entries that the test sets are removed
@@ -137,6 +139,9 @@ func (s *setup) publish(t *testing.T, endpoint string) {
 	for name, from := range map[string]string{"region": "DEV_OBJECT_STORE_REGION", "bucket": "DEV_OBJECT_STORE_BUCKET",
 		"access_key": "DEV_OBJECT_STORE_ACCESS_KEY"} {
 		values[objectStore+name] = value(s.stack.Var(from))
+	}
+	for name, v := range s.more {
+		values[name] = value(v)
 	}
 	const secret = objectStore + "secret_key"
 	sealed, err := seal.Seal(context.Background(), "odin-brokkr-settings", []byte(s.stack.Var("DEV_OBJECT_STORE_SECRET_KEY")), "settings/"+secret)
