@@ -18,6 +18,23 @@ Brokkr does not trust what an author says about a skill. It computes facts from 
 
 The fact `hosts` lists the addresses that a text names. It cannot say what an agent will fetch because a text told it to. That is stopped by the network rule of the place where the agent runs.
 
+## Who may publish and check
+
+An account publishes, checks, chooses the current version or shows an entry to more people only after the owner confirmed it once: `PUT /brokkr/v1/confirmed/{user}`, within 5 minutes after signing in. The owner needs no confirmation. Taking a version back needs none either.
+
+- The first time an account is refused, the owner gets the alert `brokkr.account.unconfirmed` with the id of the account. `GET /brokkr/v1/confirmed` lists the confirmed accounts and those that were refused.
+- A confirmation ends when a new identity is joined to the account, when the account loses the right to publish and check, when the owner takes it back, and when the installation gets another owner. One that is older than the last change of the account's identities does not count.
+- When a sign-in provider was changed after a confirmation, the list says who changed it and when.
+- Who checks, or confirms, must have signed in with a password, a passkey or a provider. A code by mail is not enough without a second factor.
+
+What this does not do:
+
+- It does not help against an owner who confirms two accounts of one person. Ask each person whether they signed in themselves: whoever made an account can also do its first sign-in. Accounts made without a password are the better choice.
+- Two people can work only when one of them may check. Two developers need an administrator.
+- With sign-in codes by mail switched on, whoever reads a person's mailbox can sign in as that person, and nothing shows it. Leave them off, which is the default.
+
+It needs a Heimdall that writes `auth_time` and `identities_changed_at` into its tokens. With an older one the owner can confirm nobody, and only the owner can publish and check.
+
 A person may check their own version when the owner has switched on `brokkr.check.self`, and only within 5 minutes after signing in. For that Brokkr needs a Heimdall that writes the time of the sign-in into its tokens. With an older one it refuses with `403 sign_in_again`.
 
 ## Taking a version back

@@ -75,6 +75,10 @@ func (s *Service) check(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	act, err := s.Account(ctx, c)
+	if err != nil {
+		return err
+	}
 	var in struct {
 		Accept []string `json:"accept"`
 	}
@@ -95,9 +99,12 @@ func (s *Service) check(w http.ResponseWriter, r *http.Request) error {
 	if missing := slices.DeleteFunc(slices.Clone(needed), func(name string) bool { return slices.Contains(in.Accept, name) }); len(missing) > 0 {
 		return errs.New("fact_not_accepted", map[string]any{"missing": missing})
 	}
-	v, err = s.Store.Check(ctx, v, c.User, self, needed)
+	v, err = s.Store.For(act).Check(ctx, v, c.User, self, needed)
 	if errors.Is(err, store.ErrState) {
 		return errs.New("version_state")
+	}
+	if errors.Is(err, store.ErrUnconfirmed) {
+		return s.Refuse(ctx, c)
 	}
 	if err != nil {
 		return err
@@ -143,12 +150,18 @@ func (s *Service) choose(w http.ResponseWriter, r *http.Request) error {
 	if _, err := s.MayCheck(c, v); err != nil {
 		return err
 	}
+	act, err := s.Account(ctx, c)
+	if err != nil {
+		return err
+	}
 	from := []string{domain.Checked}
 	if s.Unchecked() {
 		from = append(from, domain.Offered)
 	}
-	now, err := s.Entries.Choose(ctx, e, v.Number, from)
+	now, err := s.Entries.For(act).Choose(ctx, e, v.Number, from)
 	switch {
+	case errors.Is(err, store.ErrUnconfirmed):
+		return s.Refuse(ctx, c)
 	case err != nil:
 		return err
 	case now.Current != nil && *now.Current == v.Number:

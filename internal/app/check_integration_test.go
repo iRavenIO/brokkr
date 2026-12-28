@@ -373,7 +373,7 @@ func TestCheck_BySomebodyElse(t *testing.T) {
 
 	// The author signed in at different times. One token does not say when.
 	signedIn := func(at any) person {
-		claims := map[string]any{"sub": author.id, "role": "admin"}
+		claims := map[string]any{"sub": author.id, "role": "admin", "identities_changed_at": 0}
 		if at != nil {
 			claims["auth_time"] = at
 		}

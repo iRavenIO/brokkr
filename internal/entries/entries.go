@@ -53,6 +53,10 @@ type Service struct {
 	User func(ctx context.Context, id string) (credential.Published, bool, error)
 	// MayCheck refuses a caller who may not give this version to other people.
 	MayCheck func(credential.Caller, domain.Version) (self bool, err error)
+	// Account gives the act of a caller whose account the owner confirmed, or refuses. Refuse is the answer when the account
+	// stopped to be confirmed before the write.
+	Account func(context.Context, credential.Caller) (store.Act, error)
+	Refuse  func(context.Context, credential.Caller) error
 }
 
 // Routes registers the routes. A user without a role may be a publisher, so each handler asks for the rights itself. They
@@ -275,12 +279,20 @@ func (s *Service) change(w http.ResponseWriter, r *http.Request) error {
 		return httpx.Invalid("read")
 	}
 	for range tries {
-		now, err := s.changed(ctx, c, e, in, read)
+		now, act, err := s.changed(ctx, c, e, in, read)
 		if err != nil {
 			return err
 		}
+		rows := s.Store
+		if act != nil {
+			rows = rows.For(*act)
+		}
 		var done bool
-		if e, done, err = s.Store.Change(ctx, now); err != nil {
+		e, done, err = rows.Change(ctx, now)
+		if errors.Is(err, store.ErrUnconfirmed) {
+			return s.Refuse(ctx, c)
+		}
+		if err != nil {
 			return err
 		}
 		if done {
@@ -302,9 +314,10 @@ func (s *Service) change(w http.ResponseWriter, r *http.Request) error {
 	return errs.New("version_conflict")
 }
 
-// changed gives the entry as the caller wants it, or refuses.
-func (s *Service) changed(ctx context.Context, c credential.Caller, e domain.Entry, in changes, read domain.Read) (domain.Entry, error) {
+// changed gives the entry as the caller wants it, or refuses. When more people are to see the entry, it gives the act too.
+func (s *Service) changed(ctx context.Context, c credential.Caller, e domain.Entry, in changes, read domain.Read) (domain.Entry, *store.Act, error) {
 	now := e
+	var act *store.Act
 	if in.Titles != nil {
 		now.Titles = *in.Titles
 	}
@@ -314,10 +327,10 @@ func (s *Service) changed(ctx context.Context, c credential.Caller, e domain.Ent
 	if in.Owner != nil && *in.Owner != e.Owner {
 		_, found, err := s.User(ctx, *in.Owner)
 		if err != nil {
-			return e, err
+			return e, nil, err
 		}
 		if !found {
-			return e, errs.New("owner_unknown")
+			return e, nil, errs.New("owner_unknown")
 		}
 		now.Owner = *in.Owner
 	}
@@ -325,14 +338,19 @@ func (s *Service) changed(ctx context.Context, c credential.Caller, e domain.Ent
 		now.Read = read
 		if read.Wider(e.Read) {
 			if err := s.mayWiden(ctx, c, e); err != nil {
-				return e, err
+				return e, nil, err
 			}
+			a, err := s.Account(ctx, c)
+			if err != nil {
+				return e, nil, err
+			}
+			act = &a
 		}
 		if err := s.checkRead(ctx, c, read, e.Read); err != nil {
-			return e, err
+			return e, nil, err
 		}
 	}
-	return now, nil
+	return now, act, nil
 }
 
 func actorOf(c credential.Caller) queue.Actor { return queue.Actor{Kind: c.Kind, ID: c.User} }
