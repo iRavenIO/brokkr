@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/errs"
+	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/odin/pkg/rq"
 
 	"github.com/iRavenIO/brokkr/internal/domain"
@@ -18,6 +20,13 @@ var (
 	ErrNameTaken    = errors.New("store: an entry has this name")
 	ErrNameTooClose = errors.New("store: an entry has this name but for hyphens")
 	ErrFull         = errors.New("store: there are as many entries as there can be")
+)
+
+const (
+	// keepChanges is far longer than a write is sent again.
+	keepChanges = time.Hour
+	// clearChanges is how many old notes a change removes. It is more than the one it makes, so they do not pile up.
+	clearChanges = 100
 )
 
 // Entries are the rows of brokkr_entry.
@@ -135,18 +144,35 @@ func (s *Entries) Add(ctx context.Context, e domain.Entry) (domain.Entry, error)
 	return e, ErrNameTooClose
 }
 
-// Change writes what can change of an entry, if nobody changed it since it was read. It gives the entry as it is stored,
-// and false when somebody was faster.
+// Change writes what can change of an entry, if nobody changed it since it was read. It gives the entry as it is stored now,
+// which may be the work of somebody who came later, and false when somebody was faster and nothing was written.
 func (s *Entries) Change(ctx context.Context, e domain.Entry) (domain.Entry, bool, error) {
 	titles, keywords, read, err := texts(e)
 	if err != nil {
 		return e, false, err
 	}
-	done, err := s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE brokkr_entry SET titles = ?, keywords = ?, read = ?, owner = ?, changed_at = ?, revision = revision + 1" +
-		" WHERE tenant_id = ? AND id = ? AND revision = ?",
-		Args: []any{titles, keywords, read, e.Owner, s.Clock.Now().UnixMilli(), s.Tenant, e.ID, e.Revision}})
+	id, at := ids.New("bkc"), s.Clock.Now().UnixMilli()
+	// The change is noted in the same transaction and under the same condition. So a write that is sent twice changes nothing
+	// the second time, and the note says that the first was stored, also below a newer change.
+	done, err := s.DB.Exec(ctx,
+		rq.Stmt{SQL: "INSERT INTO brokkr_entry_change (id, entry_id, at, tenant_id) SELECT ?, id, ?, tenant_id FROM brokkr_entry" +
+			" WHERE tenant_id = ? AND id = ? AND revision = ?",
+			Args: []any{id, at, s.Tenant, e.ID, e.Revision}},
+		rq.Stmt{SQL: "UPDATE brokkr_entry SET titles = ?, keywords = ?, read = ?, owner = ?, changed_at = ?, revision = revision + 1" +
+			" WHERE tenant_id = ? AND id = ? AND revision = ?",
+			Args: []any{titles, keywords, read, e.Owner, at, s.Tenant, e.ID, e.Revision}},
+		rq.Stmt{SQL: "DELETE FROM brokkr_entry_change WHERE id IN (SELECT id FROM brokkr_entry_change WHERE tenant_id = ? AND at < ? ORDER BY at LIMIT ?)",
+			Args: []any{s.Tenant, at - keepChanges.Milliseconds(), clearChanges}})
 	if err != nil {
 		return e, false, err
+	}
+	stored := done[1].RowsAffected > 0
+	if !stored {
+		var n int64
+		if err := s.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT COUNT(*) FROM brokkr_entry_change WHERE id = ?", Args: []any{id}}, &n); err != nil {
+			return e, false, err
+		}
+		stored = n > 0
 	}
 	now, found, err := s.one(ctx, "id = ?", e.ID)
 	if err != nil {
@@ -155,12 +181,7 @@ func (s *Entries) Change(ctx context.Context, e domain.Entry) (domain.Entry, boo
 	if !found {
 		return e, false, errs.New("not_found")
 	}
-	if len(done) == 1 && done[0].RowsAffected > 0 {
-		return now, true, nil
-	}
-	// The write may have been sent twice: then the second found the work of the first.
-	t, k, r, err := texts(now)
-	return now, err == nil && now.Revision == e.Revision+1 && now.Owner == e.Owner && t == titles && k == keywords && r == read, err
+	return now, stored, nil
 }
 
 // Current gives the current version of an entry as it is now, or nil.

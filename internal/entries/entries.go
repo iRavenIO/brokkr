@@ -285,6 +285,10 @@ func (s *Service) change(w http.ResponseWriter, r *http.Request) error {
 		}
 		if done {
 			s.tell(ctx, changed, actorOf(c), e)
+			// Somebody may have changed the entry since, and taken it from the caller.
+			if e.Revision > now.Revision+1 && !states.MaySee(c, e) {
+				return errs.New("not_found")
+			}
 			return httpx.JSON(w, http.StatusOK, viewOf(e))
 		}
 		// Somebody was faster, so the rights are asked again of the entry as it is now.
