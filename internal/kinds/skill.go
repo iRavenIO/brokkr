@@ -49,7 +49,7 @@ func (Skill) Validate(files []bundle.File, root string) error {
 	switch {
 	case !ok:
 		return &Refusal{Path: at, Rule: "name_missing"}
-	case len(name) > 64 || !skillName.MatchString(name) || isOldBool(name):
+	case !ValidName(name):
 		return &Refusal{Path: at, Rule: "name_invalid"}
 	}
 	description, ok := textOf(head, "description")
@@ -145,6 +145,11 @@ func headOf(files []facts.File, root string) ([]field, error) {
 		return head, nil
 	}
 	return nil, &Refusal{Path: at, Rule: "skill_missing"}
+}
+
+// ValidName says whether a skill, and so an entry of the library, may have this name.
+func ValidName(name string) bool {
+	return len(name) <= 64 && skillName.MatchString(name) && !isOldBool(name)
 }
 
 func textOf(head []field, name string) (string, bool) {

@@ -34,6 +34,8 @@ import (
 	"github.com/iRavenIO/odin/pkg/version"
 
 	root "github.com/iRavenIO/brokkr"
+	"github.com/iRavenIO/brokkr/internal/entries"
+	"github.com/iRavenIO/brokkr/internal/store"
 )
 
 const (
@@ -129,6 +131,8 @@ type program struct {
 	files    fs.FS
 	settings *settings.Set
 	objects  *objects
+	// entries is set by router, in the library.
+	entries *entries.Service
 }
 
 // open makes the connections. The caller closes the program also when open fails.
@@ -251,15 +255,21 @@ func (p *program) missingKey(ctx context.Context) logx.Word {
 	return ""
 }
 
-// router serves the routes of the service. There are none yet.
+// router registers the routes of the service.
 func (p *program) router() *authz.Router {
 	verifier := credential.NewVerifier(credential.Config{BaseURL: p.baseURL, Tenant: p.tenant}, p.cache, clock.System{})
-	return authz.NewRouter(authz.Deps{
+	rt := authz.NewRouter(authz.Deps{
 		Limits:       httpx.Limits{Product: product, Cache: p.cache, Clock: clock.System{}, Proxies: p.proxies},
 		BaseURL:      p.baseURL,
 		InstallState: p.install.Phase,
 		Verifier:     verifier,
 	})
+	if p.service == library {
+		p.entries = &entries.Service{Store: &store.Entries{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}, Cache: p.cache, Queue: p.queue,
+			User: verifier.Published}
+		p.entries.Routes(rt)
+	}
+	return rt
 }
 
 // health adds the two health routes to the internal port.
@@ -315,7 +325,15 @@ func (p *program) serve(ctx context.Context) error {
 	internal := http.NewServeMux()
 	internal.Handle("/", metrics.Count(rt.Internal()))
 	internal.Handle("GET /metrics", metrics)
-	failed := make(chan error, 2)
+	failed := make(chan error, 3)
+	if p.service == library {
+		work.Go(func() {
+			err := p.queue.Consume(background, "EVENTS", "brokkr-library-groups", []string{entries.GroupDeleted}, p.entries.Forget)
+			if background.Err() == nil {
+				failed <- err
+			}
+		})
+	}
 	var servers []*http.Server
 	defer func() {
 		for _, s := range servers {

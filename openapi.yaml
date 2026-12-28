@@ -2,6 +2,199 @@ openapi: 3.1.0
 info:
   title: Brokkr
   version: "0.0.0"
+  description: >-
+    Every route takes the token of a signed-in user from one of the platform's own applications. A member is a user with
+    a role; `brokkr.entries.read` and the other permissions belong to roles. A guest is a user without a role whose
+    attribute `brokkr_publish` is `true`.
   license:
     name: Apache-2.0
-paths: {}
+paths:
+  /brokkr/v1/entries:
+    get:
+      summary: The entries that the caller may see, in the order of their names.
+      description: "`brokkr.entries.read`: all. A guest: those that the guest owns. Anybody else gets an empty list."
+      parameters:
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        "200":
+          description: the entries
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [entries, next_cursor]
+                properties:
+                  entries: { type: array, items: { $ref: "#/components/schemas/Entry" } }
+                  next_cursor: { type: [string, "null"] }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "default": { $ref: "#/components/responses/Error" }
+    post:
+      summary: Makes an entry. The caller becomes its owner.
+      description: "`brokkr.publish`, or a guest. A guest names only groups that the guest is in, at least one, and never `all_users`."
+      parameters:
+        - { name: Idempotency-Key, in: header, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, kind, titles, read]
+              properties:
+                name: { $ref: "#/components/schemas/Name" }
+                kind: { $ref: "#/components/schemas/Kind" }
+                titles: { $ref: "#/components/schemas/Titles" }
+                keywords: { $ref: "#/components/schemas/Keywords" }
+                read: { $ref: "#/components/schemas/Read" }
+      responses:
+        "201":
+          description: the entry
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Entry" }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: >-
+            `name_taken`: an entry has this name. `name_too_close`: an entry has this name but for the hyphens.
+            `too_many_entries`: there are 10,000. `idempotency_conflict`: the key was used with another request.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "422":
+          description: "`group_unknown`: `details.group` is no group of the installation."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        "default": { $ref: "#/components/responses/Error" }
+  /brokkr/v1/entries/{name}:
+    parameters:
+      - { name: name, in: path, required: true, schema: { type: string } }
+    get:
+      summary: One entry, with the names that are close to its own.
+      description: "`brokkr.entries.read`, or the guest who owns it."
+      responses:
+        "200":
+          description: the entry
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Entry"
+                  - type: object
+                    required: [close_names]
+                    properties:
+                      close_names:
+                        description: names of entries the caller may see that differ from this one by one or two characters
+                        type: array
+                        items: { type: string }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "default": { $ref: "#/components/responses/Error" }
+    patch:
+      summary: Changes the titles, the keywords, the owner, or who may see the entry.
+      description: >-
+        The owner, or `brokkr.entries.manage`. To show it to more people: the owner alone, who may still publish, and only
+        while the entry has no version. A guest adds only groups that the guest is in.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                titles: { $ref: "#/components/schemas/Titles" }
+                keywords: { $ref: "#/components/schemas/Keywords" }
+                owner: { type: string, description: the id of a user }
+                read: { $ref: "#/components/schemas/Read" }
+      responses:
+        "200":
+          description: the entry as it is now
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Entry" }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "`version_conflict`: others changed the entry at every try."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "422":
+          description: "`group_unknown`: `details.group` is no group of the installation. `owner_unknown`: there is no such user."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        "default": { $ref: "#/components/responses/Error" }
+components:
+  responses:
+    Invalid:
+      description: "`invalid_request`: `details.field` names the field."
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Forbidden:
+      description: "`forbidden`: the caller may not do this."
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    NotFound:
+      description: "`not_found`: there is no such entry, or the caller may not see it."
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Unavailable:
+      description: "`groups_unavailable`: the list of the groups cannot be read."
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Error:
+      description: an error in the common form
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            request_id: { type: string }
+            details: { type: object }
+    Name:
+      type: string
+      maxLength: 64
+      pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
+      description: Never changed and never given to another entry. The words that old YAML reads as true or false, such as `on`, are refused.
+    Kind: { type: string, enum: [skill, plugin, app] }
+    Titles:
+      type: object
+      description: for each language, by its code such as `en` or `de-CH`; at most 32 KiB together
+      minProperties: 1
+      maxProperties: 20
+      additionalProperties:
+        type: object
+        additionalProperties: false
+        required: [title]
+        properties:
+          title: { type: string, minLength: 1, maxLength: 100 }
+          description: { type: string, maxLength: 1000 }
+    Keywords:
+      type: array
+      maxItems: 8
+      uniqueItems: true
+      items: { type: string, minLength: 1, maxLength: 32, description: in small letters }
+    Read:
+      description: who may see the entry beside the members
+      oneOf:
+        - { type: string, enum: [all_users] }
+        - { type: array, maxItems: 100, items: { type: string, description: the id of a group } }
+    Entry:
+      type: object
+      required: [id, name, kind, owner, titles, keywords, read, current, created_by, created_at, changed_at]
+      properties:
+        id: { type: string }
+        name: { $ref: "#/components/schemas/Name" }
+        kind: { $ref: "#/components/schemas/Kind" }
+        owner: { type: string }
+        titles: { $ref: "#/components/schemas/Titles" }
+        keywords: { $ref: "#/components/schemas/Keywords" }
+        read: { $ref: "#/components/schemas/Read" }
+        current: { type: [integer, "null"], description: the version that people get }
+        created_by: { type: string }
+        created_at: { type: string, format: date-time }
+        changed_at: { type: string, format: date-time }
