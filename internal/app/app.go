@@ -36,6 +36,7 @@ import (
 	root "github.com/iRavenIO/brokkr"
 	"github.com/iRavenIO/brokkr/internal/entries"
 	"github.com/iRavenIO/brokkr/internal/store"
+	"github.com/iRavenIO/brokkr/internal/versions"
 )
 
 const (
@@ -255,6 +256,20 @@ func (p *program) missingKey(ctx context.Context) logx.Word {
 	return ""
 }
 
+// bundles gives the object store that the settings name now.
+func (p *program) bundles(ctx context.Context) (store.Objects, error) {
+	s, err := p.objects.now(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (p *program) limits() versions.Limits {
+	return versions.Limits{Files: int(p.settings.Int("brokkr.bundle.max_files")), Bytes: p.settings.Int("brokkr.bundle.max_mib") << 20,
+		PerHour: int(p.settings.Int("brokkr.publish.per_hour"))}
+}
+
 // router registers the routes of the service.
 func (p *program) router() *authz.Router {
 	verifier := credential.NewVerifier(credential.Config{BaseURL: p.baseURL, Tenant: p.tenant}, p.cache, clock.System{})
@@ -268,6 +283,9 @@ func (p *program) router() *authz.Router {
 		p.entries = &entries.Service{Store: &store.Entries{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}, Cache: p.cache, Queue: p.queue,
 			User: verifier.Published}
 		p.entries.Routes(rt)
+		(&versions.Service{Entries: p.entries.Store, Store: &store.Versions{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
+			Bundles: &store.Bundles{Objects: p.bundles, Sealer: p.sealer, Key: keyOf(library), Tenant: p.tenant},
+			Cache:   p.cache, Queue: p.queue, Clock: clock.System{}, Limits: p.limits}).Routes(rt)
 	}
 	return rt
 }

@@ -14,10 +14,22 @@ type Kind interface {
 	Name() string
 	// Validate gives a *Refusal, or a *bundle.Refusal for a root that is not a path in a bundle.
 	Validate(files []bundle.File, root string) error
-	// Facts and GivenName are for files that Validate took.
+	// What follows is for files that Validate took.
 	Facts(files []bundle.File, root string) (facts.Facts, error)
 	// GivenName is the name that the bundle gives itself.
 	GivenName(files []bundle.File, root string) (string, error)
+	// Description is what an agent reads of the bundle before it opens it, or empty for a kind without one.
+	Description(files []bundle.File, root string) (string, error)
+}
+
+// For gives the kind with a name, or false for one that this program does not know.
+func For(name string) (Kind, bool) {
+	for _, k := range []Kind{Skill{}} {
+		if k.Name() == name {
+			return k, true
+		}
+	}
+	return nil, false
 }
 
 // Refusal says which rule of a kind a bundle breaks. Path and Field come from the bundle, so show them only quoted.

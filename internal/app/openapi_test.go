@@ -25,7 +25,7 @@ func TestOpenAPI_AgreesWithRoutes(t *testing.T) {
 		}
 	}
 	for _, service := range Services {
-		p := &program{service: service, boot: boot{baseURL: "https://brokkr.test"}}
+		p := &program{service: service, boot: boot{baseURL: "https://brokkr.test"}, objects: &objects{}, settings: Settings()}
 		p.install = install.NewReader(nil, clock.System{})
 		for _, r := range p.router().Routes() {
 			served = append(served, strings.ReplaceAll(r.Pattern, "...}", "}"))
@@ -52,7 +52,8 @@ func TestOpenAPI_NamesTheErrors(t *testing.T) {
 		}
 	}
 	for _, code := range []string{"name_taken", "name_too_close", "too_many_entries", "group_unknown", "owner_unknown", "groups_unavailable",
-		"version_conflict", "idempotency_conflict", "forbidden", "not_found", "invalid_request"} {
+		"version_conflict", "idempotency_conflict", "forbidden", "attributes_missing", "not_found", "invalid_request",
+		"bundle_invalid", "bundle_too_large", "kind_unknown", "too_many_versions", "rate_limited", "publish_busy"} {
 		require.True(t, named[code], code)
 	}
 }

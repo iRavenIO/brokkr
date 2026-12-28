@@ -125,16 +125,128 @@ paths:
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
         "503": { $ref: "#/components/responses/Unavailable" }
         "default": { $ref: "#/components/responses/Error" }
+  /brokkr/v1/entries/{name}/versions:
+    parameters:
+      - { name: name, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Publishes a folder as a version of the entry. It is offered, and nobody gets it before a second person has checked it.
+      description: >-
+        `brokkr.publish`, or the guest who owns the entry. Never a key. Each try counts toward the setting
+        `brokkr.publish.per_hour`, also a refused one. The same files again give the version that is there, and the answer
+        shows who offered it.
+      parameters:
+        - { name: Idempotency-Key, in: header, schema: { type: string } }
+        - { name: label, in: query, description: "the author's own word for the version, for people to read", schema: { type: string, maxLength: 64 } }
+        - name: origin
+          in: query
+          description: >-
+            Where the folder came from, as the publisher says it; Brokkr does not look. The address is `https`, without a user, a
+            question mark or a number sign.
+          content: { application/json: { schema: { $ref: "#/components/schemas/GitOrigin" } } }
+      requestBody:
+        required: true
+        description: a tar of the folder, also in gzip. The settings `brokkr.bundle.max_mib` and `brokkr.bundle.max_files` bound its files.
+        content: { application/octet-stream: {} }
+      responses:
+        "200":
+          description: the version that has these files already
+          content: { application/json: { schema: { $ref: "#/components/schemas/Version" } } }
+        "201":
+          description: the new version
+          content: { application/json: { schema: { $ref: "#/components/schemas/Version" } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "`too_many_versions`: the entry has 1,000. `idempotency_conflict`: the key was used with another request."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "413":
+          description: "`bundle_too_large`: `details.rule` says whether there are too many files or bytes."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "422":
+          description: >-
+            `bundle_invalid`: `details.rule` names the rule and `details.path` the file, and for a rule of the kind
+            `details.field` the field and `details.text` a sentence with what to do. The path, the field and the sentence can hold
+            what the publisher wrote, so show them as text only. `kind_unknown`: this release takes no bundles for an entry of this kind.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "429":
+          description: "`rate_limited`: `details.retry_after` says in how many seconds to try again."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "503":
+          description: "`publish_busy`: other bundles are being read. `store_unavailable`, `key_service_unavailable`: a store does not answer."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "default": { $ref: "#/components/responses/Error" }
+  /brokkr/v1/entries/{name}/versions/{number}:
+    parameters:
+      - { name: name, in: path, required: true, schema: { type: string } }
+      - { name: number, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    get:
+      summary: One version, with the list of its files.
+      description: "An offered version: its publisher, and `brokkr.check`."
+      responses:
+        "200":
+          description: the version
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Version"
+                  - type: object
+                    required: [file_list]
+                    properties:
+                      file_list:
+                        type: array
+                        items:
+                          type: object
+                          required: [path, sha256]
+                          properties:
+                            path: { type: string }
+                            sha256: { type: string }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "default": { $ref: "#/components/responses/Error" }
+  /brokkr/v1/bundles/{digest}:
+    parameters:
+      - $ref: "#/components/parameters/Digest"
+    get:
+      summary: The files of a bundle, as a tar.
+      description: >-
+        Whoever may read a version that has these files. An answer that breaks off is cut, so compute the digest of what
+        arrived. The answer is a download and no page.
+      responses:
+        "200":
+          description: the tar
+          content: { application/octet-stream: {} }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "default": { $ref: "#/components/responses/Error" }
+  /brokkr/v1/bundles/{digest}/files/{path}:
+    parameters:
+      - $ref: "#/components/parameters/Digest"
+      - { name: path, in: path, required: true, description: "the path in the bundle, with its slashes", schema: { type: string } }
+    get:
+      summary: One file of a bundle.
+      description: As for the whole bundle.
+      responses:
+        "200":
+          description: the bytes of the file
+          content: { application/octet-stream: {} }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "default": { $ref: "#/components/responses/Error" }
 components:
+  parameters:
+    Digest:
+      name: digest
+      in: path
+      required: true
+      schema: { type: string, pattern: "^sha256:[0-9a-f]{64}$" }
   responses:
     Invalid:
       description: "`invalid_request`: `details.field` names the field."
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     Forbidden:
-      description: "`forbidden`: the caller may not do this."
+      description: "`forbidden`: the caller may not do this. `attributes_missing`: the token of a user without a role carried no attributes, so nobody can see whether the user may publish."
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     NotFound:
-      description: "`not_found`: there is no such entry, or the caller may not see it."
+      description: "`not_found`: there is no such thing, or the caller may not see it."
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     Unavailable:
       description: "`groups_unavailable`: the list of the groups cannot be read."
@@ -143,6 +255,35 @@ components:
       description: an error in the common form
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
   schemas:
+    GitOrigin:
+      type: object
+      additionalProperties: false
+      required: [kind, address, commit]
+      properties:
+        kind: { type: string, enum: [git] }
+        address: { type: string, maxLength: 500 }
+        commit: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+        path: { type: string, maxLength: 255, description: the folder in the repository }
+    Version:
+      type: object
+      required: [id, entry, number, digest, files, bytes, label, agent_description, facts, origin, state, publisher, offered_at]
+      properties:
+        id: { type: string }
+        entry: { $ref: "#/components/schemas/Name" }
+        number: { type: integer, description: "one more than the last one of the entry, and never used again" }
+        digest: { type: string }
+        files: { type: integer }
+        bytes: { type: integer }
+        label: { type: string }
+        agent_description: { type: string, description: what an agent reads of the skill before it opens it }
+        facts: { type: object, description: what Brokkr computed from the files }
+        origin:
+          oneOf:
+            - { type: object, required: [kind], additionalProperties: false, properties: { kind: { type: string, enum: [upload] } } }
+            - $ref: "#/components/schemas/GitOrigin"
+        state: { type: string, enum: [offered] }
+        publisher: { type: string }
+        offered_at: { type: string, format: date-time }
     Error:
       type: object
       required: [error]

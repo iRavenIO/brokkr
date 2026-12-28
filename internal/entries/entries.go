@@ -20,6 +20,7 @@ import (
 
 	"github.com/iRavenIO/brokkr/internal/domain"
 	"github.com/iRavenIO/brokkr/internal/kinds"
+	"github.com/iRavenIO/brokkr/internal/states"
 	"github.com/iRavenIO/brokkr/internal/store"
 )
 
@@ -84,8 +85,8 @@ func viewOf(e domain.Entry) view {
 func (s *Service) create(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	c := credential.From(ctx)
-	if !mayPublish(c) {
-		return errs.New("forbidden")
+	if err := states.MayMake(c); err != nil {
+		return err
 	}
 	var in struct {
 		Name     string          `json:"name"`
@@ -109,7 +110,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) error {
 		return httpx.Invalid("keywords")
 	case json.Unmarshal(in.Read, &e.Read) != nil:
 		return httpx.Invalid("read")
-	case isGuest(c) && !e.Read.All && len(e.Read.Groups) == 0:
+	case states.IsGuest(c) && !e.Read.All && len(e.Read.Groups) == 0:
 		return httpx.Invalid("read")
 	}
 	if err := s.checkRead(ctx, c, e.Read, domain.Read{}); err != nil {
@@ -133,7 +134,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) error {
 // checkRead refuses groups that the caller may not name, and groups that there are not. Only what is new is looked at.
 func (s *Service) checkRead(ctx context.Context, c credential.Caller, now, old domain.Read) error {
 	added := now.Added(old)
-	if isGuest(c) && (now.All && !old.All || slices.ContainsFunc(added, func(g string) bool { return !slices.Contains(c.Groups, g) })) {
+	if states.IsGuest(c) && (now.All && !old.All || slices.ContainsFunc(added, func(g string) bool { return !slices.Contains(c.Groups, g) })) {
 		return errs.New("forbidden", map[string]any{"field": "read"})
 	}
 	if len(added) == 0 {
@@ -169,7 +170,7 @@ func (s *Service) groups(ctx context.Context) ([]string, error) {
 
 // only is the owner whose entries the caller sees, or empty when the caller sees all.
 func only(c credential.Caller) string {
-	if isMember(c) {
+	if states.IsMember(c) {
 		return ""
 	}
 	return c.User
@@ -191,7 +192,7 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) error {
 		Entries    []view  `json:"entries"`
 		NextCursor *string `json:"next_cursor"`
 	}{Entries: []view{}}
-	if !isMember(c) && !isGuest(c) {
+	if !states.IsMember(c) && !states.IsGuest(c) {
 		return httpx.JSON(w, http.StatusOK, out)
 	}
 	found, err := s.Store.List(r.Context(), only(c), after, page.Limit+1)
@@ -215,7 +216,7 @@ func (s *Service) seen(r *http.Request) (domain.Entry, error) {
 	if err != nil {
 		return e, err
 	}
-	if !found || !maySee(credential.From(r.Context()), e) {
+	if !found || !states.MaySee(credential.From(r.Context()), e) {
 		return e, errs.New("not_found")
 	}
 	return e, nil
@@ -250,7 +251,7 @@ func (s *Service) change(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if !mayChange(c, e) {
+	if !states.MayChange(c, e) {
 		return errs.New("forbidden")
 	}
 	var in changes
@@ -284,10 +285,10 @@ func (s *Service) change(w http.ResponseWriter, r *http.Request) error {
 			return httpx.JSON(w, http.StatusOK, viewOf(e))
 		}
 		// Somebody was faster, so the rights are asked again of the entry as it is now.
-		if !maySee(c, e) {
+		if !states.MaySee(c, e) {
 			return errs.New("not_found")
 		}
-		if !mayChange(c, e) {
+		if !states.MayChange(c, e) {
 			return errs.New("forbidden")
 		}
 	}
@@ -315,7 +316,7 @@ func (s *Service) changed(ctx context.Context, c credential.Caller, e domain.Ent
 	}
 	if in.Read != nil {
 		now.Read = read
-		if read.Wider(e.Read) && !mayWiden(c, e) {
+		if read.Wider(e.Read) && !states.MayWiden(c, e) {
 			return e, errs.New("forbidden", map[string]any{"field": "read"})
 		}
 		if err := s.checkRead(ctx, c, read, e.Read); err != nil {

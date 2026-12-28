@@ -66,7 +66,7 @@ func TestChange_WhenSomebodyWasFaster(t *testing.T) {
 	authz.RegisterRole("developer", "brokkr.entries.read", "brokkr.publish")
 	me, other := ids.New("usr"), ids.New("usr")
 	member := credential.Caller{Kind: credential.User, User: me, Role: "developer"}
-	guest := credential.Caller{Kind: credential.User, User: me, Attrs: map[string]string{publishAttribute: "true"}}
+	guest := credential.Caller{Kind: credential.User, User: me, Attrs: map[string]string{"brokkr_publish": "true"}}
 	for name, c := range map[string]struct {
 		caller credential.Caller
 		lost   bool
