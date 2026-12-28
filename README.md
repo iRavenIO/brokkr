@@ -2,7 +2,7 @@
 
 The workshop of Odin: skills, plugins and tools for agents, each with its versions.
 
-**Coming soon. There is no code here yet.** This page says what Brokkr is going to do. It can still change while it is designed.
+**Coming soon.** There is no program to run yet. The first part is here: [`bundle`](bundle), the package that names a set of files by one digest and checks them. The rest of this page says what Brokkr is going to do. It can still change while it is designed.
 
 ## What it will do
 
