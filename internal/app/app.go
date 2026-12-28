@@ -34,7 +34,9 @@ import (
 	"github.com/iRavenIO/odin/pkg/version"
 
 	root "github.com/iRavenIO/brokkr"
+	"github.com/iRavenIO/brokkr/internal/alerts"
 	"github.com/iRavenIO/brokkr/internal/entries"
+	"github.com/iRavenIO/brokkr/internal/states"
 	"github.com/iRavenIO/brokkr/internal/store"
 	"github.com/iRavenIO/brokkr/internal/versions"
 )
@@ -270,6 +272,28 @@ func (p *program) limits() versions.Limits {
 		PerHour: int(p.settings.Int("brokkr.publish.per_hour"))}
 }
 
+// watch tells Odin of the settings that weaken the check, until ctx ends.
+func (p *program) watch(ctx context.Context) {
+	weakened := &alerts.Weakened{Queue: p.queue, On: p.settings.Bool}
+	weakened.Watch(checkSelf, p.settings.OnChange)
+	weakened.Watch(installUnchecked, p.settings.OnChange)
+	tick := time.NewTicker(checkEvery)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		if p.settings.Ready() {
+			weakened.Tell(ctx)
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+		}
+	}
+	// A setting that was on for a moment is told also when the service ends right after.
+	if p.settings.Ready() {
+		weakened.Tell(context.WithoutCancel(ctx))
+	}
+}
+
 // router registers the routes of the service.
 func (p *program) router() *authz.Router {
 	verifier := credential.NewVerifier(credential.Config{BaseURL: p.baseURL, Tenant: p.tenant}, p.cache, clock.System{})
@@ -280,12 +304,15 @@ func (p *program) router() *authz.Router {
 		Verifier:     verifier,
 	})
 	if p.service == library {
-		p.entries = &entries.Service{Store: &store.Entries{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}, Cache: p.cache, Queue: p.queue,
-			User: verifier.Published}
+		rows, versionRows := &store.Entries{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}, &store.Versions{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}
+		checks := states.Checks{Self: func() bool { return p.settings.Bool(checkSelf) }, Clock: clock.System{}, SignedIn: states.SignedIn}
+		p.entries = &entries.Service{Store: rows, Versions: versionRows, Cache: p.cache, Queue: p.queue, User: verifier.Published,
+			MayCheck: checks.MayCheck}
 		p.entries.Routes(rt)
-		(&versions.Service{Entries: p.entries.Store, Store: &store.Versions{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
+		(&versions.Service{Entries: rows, Store: versionRows,
 			Bundles: &store.Bundles{Objects: p.bundles, Sealer: p.sealer, Key: keyOf(library), Tenant: p.tenant},
-			Cache:   p.cache, Queue: p.queue, Clock: clock.System{}, Limits: p.limits}).Routes(rt)
+			Cache:   p.cache, Queue: p.queue, Clock: clock.System{}, Limits: p.limits, MayCheck: checks.MayCheck,
+			Unchecked: func() bool { return p.settings.Bool(installUnchecked) }}).Routes(rt)
 	}
 	return rt
 }
@@ -351,6 +378,9 @@ func (p *program) serve(ctx context.Context) error {
 				failed <- err
 			}
 		})
+	}
+	if p.service == library {
+		work.Go(func() { p.watch(background) })
 	}
 	var servers []*http.Server
 	defer func() {

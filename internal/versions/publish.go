@@ -18,7 +18,6 @@ import (
 	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/httpx"
 	"github.com/iRavenIO/odin/pkg/ids"
-	"github.com/iRavenIO/odin/pkg/logx"
 	"github.com/iRavenIO/odin/pkg/queue"
 
 	"github.com/iRavenIO/brokkr/bundle"
@@ -62,6 +61,10 @@ type Service struct {
 	Queue   queue.Publisher
 	Clock   clock.Clock
 	Limits  func() Limits
+	// Unchecked is the setting that hands out versions which nobody has checked.
+	Unchecked func() bool
+	// MayCheck refuses a caller who may not give this version to other people.
+	MayCheck func(credential.Caller, domain.Version) (self bool, err error)
 
 	gate *gate
 }
@@ -73,6 +76,9 @@ func (s *Service) Routes(rt *authz.Router) {
 	rt.Handle("POST /brokkr/v1/entries/{name}/versions", s.publish, rule, httpx.Idempotent(), httpx.CountBody(s.early),
 		httpx.Body(mostBytes+around))
 	rt.Handle("GET /brokkr/v1/entries/{name}/versions/{number}", s.get, rule)
+	rt.Handle("GET /brokkr/v1/entries/{name}/versions/{number}/changes", s.changes, rule)
+	rt.Handle("POST /brokkr/v1/entries/{name}/versions/{number}/check", s.check, rule)
+	rt.Handle("POST /brokkr/v1/entries/{name}/current", s.choose, rule)
 	rt.Handle("GET /brokkr/v1/bundles/{digest}", s.bundle, rule)
 	rt.Handle("GET /brokkr/v1/bundles/{digest}/files/{path...}", s.file, rule)
 }
@@ -184,11 +190,8 @@ func (s *Service) publish(w http.ResponseWriter, r *http.Request) error {
 	if !fresh {
 		return answer(w, http.StatusOK, e, v)
 	}
-	data := map[string]any{"entry": e.ID, "name": e.Name, "number": v.Number, "digest": v.Digest}
-	// The version is there, so a queue that does not answer is no error for the caller.
-	if err := s.Queue.Publish(context.WithoutCancel(ctx), offered, queue.Actor{Kind: c.Kind, ID: c.User}, data); err != nil {
-		logx.Event(ctx, "versions.not_announced", logx.ErrorKind("queue"), logx.ID(v.ID))
-	}
+	s.tell(ctx, offered, c, e, v)
+	s.tellCurrent(ctx, c, e, v)
 	return answer(w, http.StatusCreated, e, v)
 }
 
@@ -288,7 +291,7 @@ func (s *Service) offer(ctx context.Context, v domain.Version, files []bundle.Fi
 	if err := s.Bundles.Put(ctx, v.Digest, files); err != nil {
 		return v, false, err
 	}
-	v, fresh, err := s.Store.Add(ctx, v)
+	v, fresh, err := s.Store.Add(ctx, v, s.Unchecked())
 	if errors.Is(err, store.ErrManyVersions) {
 		err = errs.New("too_many_versions")
 	}

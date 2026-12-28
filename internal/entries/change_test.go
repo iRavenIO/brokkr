@@ -107,3 +107,27 @@ func TestTell_WhenTheCallerIsGone(t *testing.T) {
 	require.Equal(t, []string{changed}, told.subjects)
 	require.False(t, told.gone)
 }
+
+// With a current version, whoever may not check it shows the entry to nobody else.
+func TestMayCheck_StopsWidening(t *testing.T) {
+	authz.RegisterRole("developer", "brokkr.entries.read", "brokkr.publish")
+	entry := row("me", 1)
+	entry[7] = 3
+	version := []any{"bkv_3", "bke_1", 3, "sha256:0", 1, 1, "", "", "", "{}", `{"kind":"upload"}`, "checked", "me", 1, "other", 1, 0, "[]"}
+	told, asked := &heard{}, 0
+	db := always(t, false, entry, version, entry)
+	s := &Service{Store: &store.Entries{DB: db, Tenant: "tnt_1", Clock: clock.System{}}, Versions: &store.Versions{DB: db, Tenant: "tnt_1"}, Queue: told,
+		MayCheck: func(_ credential.Caller, v domain.Version) (bool, error) {
+			asked++
+			require.Equal(t, int64(3), v.Number)
+			return true, errs.New("self_check")
+		}}
+	r := httptest.NewRequestWithContext(credential.With(t.Context(), credential.Caller{Kind: credential.User, User: "me", Role: "developer"}),
+		http.MethodPatch, "/", strings.NewReader(`{"read":"all_users"}`))
+	r.SetPathValue("name", "forms")
+	var e *errs.Error
+	require.ErrorAs(t, s.change(httptest.NewRecorder(), r), &e)
+	require.Equal(t, "self_check", e.Code)
+	require.Equal(t, 1, asked)
+	require.Empty(t, told.subjects)
+}

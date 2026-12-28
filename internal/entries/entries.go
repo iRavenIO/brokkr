@@ -45,11 +45,14 @@ func init() {
 
 // Service holds what the routes work with.
 type Service struct {
-	Store *store.Entries
-	Cache cache.Client
-	Queue queue.Publisher
+	Store    *store.Entries
+	Versions *store.Versions
+	Cache    cache.Client
+	Queue    queue.Publisher
 	// User reads what Heimdall publishes of a user.
 	User func(ctx context.Context, id string) (credential.Published, bool, error)
+	// MayCheck refuses a caller who may not give this version to other people.
+	MayCheck func(credential.Caller, domain.Version) (self bool, err error)
 }
 
 // Routes registers the routes. A user without a role may be a publisher, so each handler asks for the rights itself. They
@@ -316,8 +319,10 @@ func (s *Service) changed(ctx context.Context, c credential.Caller, e domain.Ent
 	}
 	if in.Read != nil {
 		now.Read = read
-		if read.Wider(e.Read) && !states.MayWiden(c, e) {
-			return e, errs.New("forbidden", map[string]any{"field": "read"})
+		if read.Wider(e.Read) {
+			if err := s.mayWiden(ctx, c, e); err != nil {
+				return e, err
+			}
 		}
 		if err := s.checkRead(ctx, c, read, e.Read); err != nil {
 			return e, err

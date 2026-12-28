@@ -93,8 +93,8 @@ paths:
     patch:
       summary: Changes the titles, the keywords, the owner, or who may see the entry.
       description: >-
-        The owner, or `brokkr.entries.manage`. To show it to more people: the owner alone, who may still publish, and only
-        while the entry has no version. A guest adds only groups that the guest is in.
+        The owner, or `brokkr.entries.manage`. To show it to more people while the entry has no current version: the owner alone,
+        who may still publish. With one: as for the check of that version. A guest adds only groups that the guest is in.
       requestBody:
         required: true
         content:
@@ -115,7 +115,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Entry" }
         "400": { $ref: "#/components/responses/Invalid" }
-        "403": { $ref: "#/components/responses/Forbidden" }
+        "403": { $ref: "#/components/responses/MayNotCheck" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
           description: "`version_conflict`: others changed the entry at every try."
@@ -182,7 +182,7 @@ paths:
       - { name: number, in: path, required: true, schema: { type: integer, minimum: 1 } }
     get:
       summary: One version, with the list of its files.
-      description: "An offered version: its publisher, and `brokkr.check`."
+      description: "An offered version: its publisher, and `brokkr.check`. A checked one: also `brokkr.entries.read`."
       responses:
         "200":
           description: the version
@@ -196,13 +196,114 @@ paths:
                     properties:
                       file_list:
                         type: array
-                        items:
-                          type: object
-                          required: [path, sha256]
-                          properties:
-                            path: { type: string }
-                            sha256: { type: string }
+                        items: { $ref: "#/components/schemas/ListedFile" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "default": { $ref: "#/components/responses/Error" }
+  /brokkr/v1/entries/{name}/versions/{number}/check:
+    parameters:
+      - { name: name, in: path, required: true, schema: { type: string } }
+      - { name: number, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    post:
+      summary: Checks an offered version, so that people get it.
+      description: >-
+        `brokkr.check`, and another person than the publisher. Never a key. The version becomes the current one of its entry when its
+        number is above the current one, or when there is none. With the setting `brokkr.check.self` a person may check their own
+        version, with a sign-in of the last 5 minutes. This release does not know the time of the sign-in and refuses.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                accept:
+                  description: the names of the facts of this version that need the checker's word, each of them and no other
+                  type: array
+                  items:
+                    type: string
+                    enum: [head_hooks, runs_at_load, asks_tools, asks_servers, run_settings, hidden_characters, secrets_suspected]
+      responses:
+        "200":
+          description: the version as it is now
+          content: { application/json: { schema: { $ref: "#/components/schemas/Version" } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "403": { $ref: "#/components/responses/MayNotCheck" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: >-
+            `version_state`: the version is not offered. `fact_not_accepted`: `details.missing` names the facts that the request does not accept.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "default": { $ref: "#/components/responses/Error" }
+  /brokkr/v1/entries/{name}/versions/{number}/changes:
+    parameters:
+      - { name: name, in: path, required: true, schema: { type: string } }
+      - { name: number, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    get:
+      summary: What differs between two versions of an entry, in files and in facts.
+      description: Whoever may read both versions.
+      parameters:
+        - name: from
+          in: query
+          description: the version to compare with; without it the one before, or nothing for the first one
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: the difference
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [from, to, added, removed, changed, facts]
+                properties:
+                  from: { type: [integer, "null"] }
+                  to: { type: integer }
+                  added: { type: array, items: { $ref: "#/components/schemas/ListedFile" } }
+                  removed: { type: array, items: { $ref: "#/components/schemas/ListedFile" } }
+                  changed:
+                    type: array
+                    items:
+                      type: object
+                      required: [path, from, to]
+                      properties:
+                        path: { type: string }
+                        from: { type: string, description: the SHA-256 before }
+                        to: { type: string, description: the SHA-256 now }
+                  facts:
+                    description: each fact that differs, by its name; null where a version does not have it
+                    type: object
+                    additionalProperties: { type: object, required: [from, to], properties: { from: {}, to: {} } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "default": { $ref: "#/components/responses/Error" }
+  /brokkr/v1/entries/{name}/current:
+    parameters:
+      - { name: name, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Chooses the version that a new install gets. This is the only way back to an older one.
+      description: >-
+        As for the check: `brokkr.check`, and another person than the publisher of this version. The version is checked, or also
+        offered while the setting `brokkr.install.unchecked` is on.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [version]
+              properties:
+                version: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: the version that is current now
+          content: { application/json: { schema: { $ref: "#/components/schemas/Version" } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "403": { $ref: "#/components/responses/MayNotCheck" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "`version_state`: the version is not checked. `version_conflict`: somebody else changed the entry at the same time."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
         "default": { $ref: "#/components/responses/Error" }
   /brokkr/v1/bundles/{digest}:
     parameters:
@@ -245,6 +346,11 @@ components:
     Forbidden:
       description: "`forbidden`: the caller may not do this. `attributes_missing`: the token of a user without a role carried no attributes, so nobody can see whether the user may publish."
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    MayNotCheck:
+      description: >-
+        `forbidden`: the caller may not do this. `self_check`: the caller published this version, so another person has to do it.
+        `sign_in_again`: for one's own version the sign-in is too old, or its time is not known.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     NotFound:
       description: "`not_found`: there is no such thing, or the caller may not see it."
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
@@ -255,6 +361,12 @@ components:
       description: an error in the common form
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
   schemas:
+    ListedFile:
+      type: object
+      required: [path, sha256]
+      properties:
+        path: { type: string }
+        sha256: { type: string }
     GitOrigin:
       type: object
       additionalProperties: false
@@ -266,7 +378,8 @@ components:
         path: { type: string, maxLength: 255, description: the folder in the repository }
     Version:
       type: object
-      required: [id, entry, number, digest, files, bytes, label, agent_description, facts, origin, state, publisher, offered_at]
+      required: [id, entry, number, digest, files, bytes, label, agent_description, facts, origin, state, publisher, offered_at, checker, checked_at,
+        self_checked, accepted]
       properties:
         id: { type: string }
         entry: { $ref: "#/components/schemas/Name" }
@@ -281,9 +394,13 @@ components:
           oneOf:
             - { type: object, required: [kind], additionalProperties: false, properties: { kind: { type: string, enum: [upload] } } }
             - $ref: "#/components/schemas/GitOrigin"
-        state: { type: string, enum: [offered] }
+        state: { type: string, enum: [offered, checked] }
         publisher: { type: string }
         offered_at: { type: string, format: date-time }
+        checker: { type: [string, "null"] }
+        checked_at: { type: [string, "null"], format: date-time }
+        self_checked: { type: boolean, description: the publisher was the checker }
+        accepted: { type: array, items: { type: string }, description: the facts that the checker took by name }
     Error:
       type: object
       required: [error]
