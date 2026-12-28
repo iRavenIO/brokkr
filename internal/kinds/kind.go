@@ -27,9 +27,12 @@ type Refusal struct {
 	Field string
 }
 
+const ruleInstructions = "agent_instructions"
+
 // hints say what an author can do.
 var hints = map[string]string{
-	"head_invalid": `every reader of YAML must read the head alike: no tab, no "---" inside it, no key twice, and no value that goes on at the start of a line`,
+	"head_invalid":   `every reader of YAML must read the head alike: no tab, no "---" inside it, no key twice, and no value that goes on at the start of a line`,
+	ruleInstructions: "agents obey a file with this name; give a template another one, such as CLAUDE.md.template",
 }
 
 func (r *Refusal) Error() string {

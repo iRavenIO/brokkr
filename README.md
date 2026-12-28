@@ -14,7 +14,7 @@ What an agent may do with a tool is for [Forseti](https://github.com/iRavenIO/fo
 
 ## What a checker is shown
 
-Brokkr does not trust what an author says about a skill. It computes facts from the files: which programs run when the skill loads, which tools it uses without a question, which servers it asks for, which scripts and addresses it holds, and which characters nobody can see. What Brokkr does not know, such as an unknown field in the head of `SKILL.md`, it refuses.
+Brokkr does not trust what an author says about a skill. It computes facts from the files: which programs run when the skill loads, which tools it uses without a question, which servers it asks for, which scripts and addresses it holds, and which characters nobody can see. What Brokkr does not know, such as an unknown field in the head of `SKILL.md`, it refuses. It also refuses a file that agents obey as standing instructions, such as `CLAUDE.md` or `AGENTS.md`: a template needs another name, for example `CLAUDE.md.template`.
 
 The fact `hosts` lists the addresses that a text names. It cannot say what an agent will fetch because a text told it to. That is stopped by the network rule of the place where the agent runs.
 

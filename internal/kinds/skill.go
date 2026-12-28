@@ -73,6 +73,8 @@ func (Skill) Validate(files []bundle.File, root string) error {
 			return &Refusal{Path: file.Path, Rule: "not_a_skill_file"}
 		case isOfAgent(parts):
 			return &Refusal{Path: file.Path, Rule: "agent_folder"}
+		case isInstructions(parts):
+			return &Refusal{Path: file.Path, Rule: ruleInstructions}
 		case parts[len(parts)-1] == "skill.md" && file.Place != skillFile:
 			return &Refusal{Path: file.Path, Rule: "second_skill"}
 		}
